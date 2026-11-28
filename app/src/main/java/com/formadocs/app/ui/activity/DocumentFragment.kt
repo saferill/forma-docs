@@ -1,0 +1,1679 @@
+package com.formadocs.app.ui.activity
+
+import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.method.LinkMovementMethod
+import android.text.style.ClickableSpan
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.annotation.VisibleForTesting
+import androidx.appcompat.app.AlertDialog
+import androidx.core.net.toUri
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import com.formadocs.app.R
+import com.formadocs.app.background.CoreLoader
+import com.formadocs.app.background.DocumentDarkening
+import com.formadocs.app.background.DocumentLoader
+import com.formadocs.app.background.DocumentRequest
+import com.formadocs.app.background.EditingKind
+import com.formadocs.app.background.FileCache
+import com.formadocs.app.background.IdentifiedFile
+import com.formadocs.app.background.LoadedDocument
+import com.formadocs.app.background.NightModeSetting
+import com.formadocs.app.background.PageSize
+import com.formadocs.app.background.PaginationSetting
+import com.formadocs.app.background.PersistedUriPermissions
+import com.formadocs.app.background.PrintingManager
+import com.formadocs.app.background.ReviewInvitation
+import com.formadocs.app.background.SheetCut
+import com.formadocs.app.nonfree.AnalyticsConstants
+import com.formadocs.app.nonfree.AnalyticsManager
+import com.formadocs.app.nonfree.CrashManager
+import com.formadocs.app.nonfree.Features
+import com.formadocs.app.ui.OpenFileIdling
+import com.formadocs.app.ui.SnackbarHelper
+import com.formadocs.app.ui.widget.DocumentActions
+import com.formadocs.app.ui.widget.EditingTools
+import com.formadocs.app.ui.widget.FastPdfView
+import com.formadocs.app.ui.widget.PageView
+import com.formadocs.app.ui.widget.ProgressDialogFragment
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.google.android.material.tabs.TabLayout
+import java.io.File
+import java.io.FileNotFoundException
+import java.text.NumberFormat
+import org.json.JSONObject
+
+class DocumentFragment : Fragment(), DocumentLoader.Listener {
+
+    private lateinit var analyticsManager: AnalyticsManager
+
+    lateinit var crashManager: CrashManager
+        private set
+
+    private var progressDialog: ProgressDialogFragment? = null
+
+    private lateinit var pageContainer: ViewGroup
+
+    var pageView: PageView? = null
+        private set
+
+    private var fastPdfView: FastPdfView? = null
+
+    private lateinit var actions: DocumentActions
+    private lateinit var editingTools: EditingTools
+    private var bottomInset = 0
+
+    /** Whether lite offered pro during this edit - see [showRefusal]. */
+    private var proOfferedThisEdit = false
+
+    /** The pass came while the edit mode was on, and the page still has lite's editing scope. */
+    private var renderWhenEditEnds = false
+
+    /** How many formula cells the page last said were out of date - see `onCellsStale`. */
+    private var staleCells = 0
+
+    /** Folding the actions back up is what back does first, while they are unfolded. */
+    private val actionsBackCallback =
+        object : OnBackPressedCallback(false) {
+            override fun handleOnBackPressed() {
+                actions.collapse()
+            }
+        }
+
+    /** A loader callback that arrived while the activity was stopped, replayed by [onStart]. */
+    private var replayOnStart: (() -> Unit)? = null
+
+    private val handler = Handler(Looper.getMainLooper())
+
+    private var freshOpenPending = false
+
+    /**
+     * Where the reader was, held from [renderAgain] until the document comes back. Null at every
+     * other load: opening a document belongs at its top.
+     */
+    private var positionToRestore: ReadingPosition? = null
+
+    /**
+     * Whether the bar on show is [reportSheetCut]'s, so moving to a whole sheet takes that one down
+     * and leaves any other alone.
+     */
+    private var sheetCutReported = false
+
+    /** A tab and how far down it, which survives the document being translated again. */
+    private data class ReadingPosition(val tab: Int, val scrollFraction: Float)
+
+    private lateinit var tabLayout: TabLayout
+
+    private lateinit var documentLoader: DocumentLoader
+
+    /** Survives a configuration change, so the document and any unsaved edits outlive it. */
+    class DocumentViewModel : ViewModel() {
+
+        /** The last document asked for, whether or not it opened. */
+        var lastRequest: DocumentRequest? = null
+
+        /**
+         * Null until something was read, and again for a document that could not be read at all.
+         */
+        var lastFile: IdentifiedFile? = null
+
+        /** Only ever the document currently on screen. */
+        var lastDocument: LoadedDocument? = null
+
+        /** What the page handed over for the save in progress: its operations, or its marks. */
+        var currentEditPayload: String? = null
+
+        /** Whether the page holds edits or marks no save has written - see [hasUnsavedEdits]. */
+        var editsDirty = false
+
+        // loads cannot be canceled once running, so results of abandoned loads
+        // (e.g. user navigated back while the document was still loading) are
+        // identified by their uri and dropped
+        var lastRequestedUri: Uri? = null
+
+        var lastSelectedTab: Int = -1
+
+        // one espresso token per fragment: a load started while another is in flight replaces it,
+        // and it lives in the view model so a configuration change does not lose it
+        private var loadIsIdling = false
+
+        /** Keeps espresso busy until a loader callback has run. */
+        fun beginLoadIdling() {
+            if (!loadIsIdling) {
+                loadIsIdling = true
+
+                OpenFileIdling.increment()
+            }
+        }
+
+        fun endLoadIdling() {
+            if (loadIsIdling) {
+                loadIsIdling = false
+
+                OpenFileIdling.decrement()
+            }
+        }
+
+        // no callback is coming, and the idling resource is a singleton the next test inherits
+        override fun onCleared() {
+            endLoadIdling()
+        }
+    }
+
+    private lateinit var state: DocumentViewModel
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        // not in onViewCreated: when the activity is recreated it asks a restored fragment
+        // for hasLastResult() from its own onCreate, which is before any view exists
+        state = ViewModelProvider(this)[DocumentViewModel::class.java]
+    }
+
+    override fun onCreateView(
+        inflater: LayoutInflater,
+        container: ViewGroup?,
+        savedInstanceState: Bundle?,
+    ): View? = inflater.inflate(R.layout.fragment_document, container, false)
+
+    private fun clearNativePdf() {
+        fastPdfView?.let {
+            pageContainer.removeView(it)
+            it.destroy()
+            fastPdfView = null
+        }
+    }
+
+    private fun showNativePdf(path: String) {
+        pageView?.let {
+            pageContainer.removeView(it)
+            it.destroy()
+            pageView = null
+        }
+        clearNativePdf()
+        val pdfView = FastPdfView(requireContext())
+        pageContainer.addView(
+            pdfView,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            ),
+        )
+        fastPdfView = pdfView
+        pdfView.open(path)
+    }
+
+    private fun initializePageView() {
+        clearNativePdf()
+        pageView?.let {
+            pageContainer.removeAllViews()
+            it.destroy()
+            pageView = null
+        }
+
+        try {
+            layoutInflater.inflate(R.layout.page_view, pageContainer, true)
+            val pageView: PageView = pageContainer.findViewById(R.id.page_view)
+            this.pageView = pageView
+
+            pageView.setDocumentFragment(this)
+            pageView.editingListener = pageEditingListener
+        } catch (t: Throwable) {
+            // crashManager is not set yet: onViewCreated has not run
+
+            val errorString =
+                "Please install \"Android System WebView\" and restart the app afterwards."
+
+            startActivity(
+                Intent(
+                    Intent.ACTION_VIEW,
+                    Uri.parse(
+                        "https://play.google.com/store/apps/details?id=com.google.android.webview"
+                    ),
+                )
+            )
+
+            Toast.makeText(context, errorString, Toast.LENGTH_LONG).show()
+            requireActivity().finishAffinity()
+        }
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+
+        pageContainer = view.findViewById(R.id.page_container)
+        tabLayout = view.findViewById(R.id.document_tabs)
+
+        val mainActivity = requireActivity() as MainActivity
+        analyticsManager = mainActivity.analyticsManager
+        crashManager = mainActivity.crashManager
+
+        actions = view.findViewById(R.id.document_actions)
+        actions.setBottomInset(bottomInset)
+        actions.listener = DocumentActions.Listener { action ->
+            mainActivity.onDocumentAction(action)
+        }
+        actions.expandedListener = { expanded -> actionsBackCallback.isEnabled = expanded }
+
+        // the activity's, so it sits above the banner - see main.xml
+        editingTools = mainActivity.findViewById(R.id.editing_tools)
+        editingTools.listener = editingToolsListener
+
+        // on viewLifecycleOwner, so it stacks above the activity's own callback - the dispatcher
+        // runs the most recently added enabled callback first
+        mainActivity.onBackPressedDispatcher.addCallback(viewLifecycleOwner, actionsBackCallback)
+
+        documentLoader = mainActivity.documentLoader
+        documentLoader.listener = this
+
+        crashManager.log("onViewCreated")
+
+        if (savedInstanceState == null) {
+            return
+        }
+
+        crashManager.log("onViewCreated has savedInstanceState")
+
+        initializePageView()
+
+        val pageRestored = restore(savedInstanceState)
+
+        state.lastDocument?.let { lastDocument ->
+            crashManager.log("restoring lastDocument")
+
+            // the page view is a new one, and knows nothing of what the old one was told
+            applyDarkening(lastDocument.file)
+
+            // an action mode does not outlive its activity, so neither does the edit mode
+            state.lastRequest?.editable = false
+            pageView?.setEditing(lastDocument.editing, false)
+
+            restoreTabs(lastDocument)
+            prepareActions(lastDocument)
+
+            // a webview saves nothing until it has committed a page, and the night mode switch
+            // recreating this activity can come sooner than that. the tabs load a part themselves
+            if (!pageRestored && lastDocument.partUris.size == 1) {
+                loadData(lastDocument.partUris[0].toString())
+            }
+        }
+    }
+
+    /**
+     * Restores saved state and reports whether WebView history was restored. Invalid bundles from
+     * older app versions are ignored.
+     */
+    private fun restore(savedInstanceState: Bundle): Boolean {
+        try {
+            if (state.lastRequest == null) {
+                @Suppress("DEPRECATION") // the typed getParcelable overload needs API 33
+                state.lastRequest = savedInstanceState.getParcelable(SAVED_KEY_LAST_REQUEST)
+
+                @Suppress("DEPRECATION")
+                state.lastFile = savedInstanceState.getParcelable(SAVED_KEY_LAST_FILE)
+
+                @Suppress("DEPRECATION")
+                state.lastDocument = savedInstanceState.getParcelable(SAVED_KEY_LAST_DOCUMENT)
+            }
+            if (state.currentEditPayload == null) {
+                state.currentEditPayload =
+                    savedInstanceState.getString(SAVED_KEY_CURRENT_EDIT_PAYLOAD)
+            }
+
+            return pageView?.restoreState(savedInstanceState) != null
+        } catch (e: Throwable) {
+            crashManager.log(e)
+
+            return false
+        }
+    }
+
+    /** Rebuilds the tab strip: the tabs live in the view, which the view model does not hold. */
+    private fun restoreTabs(document: LoadedDocument) {
+        if (document.partTitles.size <= 1) {
+            return
+        }
+
+        addTabs(document.partTitles)
+
+        val selected = maxOf(state.lastSelectedTab, 0)
+        tabLayout.getTabAt(selected)?.select()
+    }
+
+    private fun addTabs(titles: List<String?>) {
+        for ((i, title) in titles.withIndex()) {
+            val name = title ?: "Page ${i + 1}"
+
+            tabLayout.addTab(tabLayout.newTab().setText(name), false)
+        }
+
+        tabLayout.visibility = View.VISIBLE
+        tabLayout.addOnTabSelectedListener(tabSelectedListener)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+
+        crashManager.log("onSaveInstanceState")
+
+        outState.putParcelable(SAVED_KEY_LAST_REQUEST, state.lastRequest)
+        outState.putParcelable(SAVED_KEY_LAST_FILE, state.lastFile)
+        outState.putParcelable(SAVED_KEY_LAST_DOCUMENT, state.lastDocument)
+        outState.putString(SAVED_KEY_CURRENT_EDIT_PAYLOAD, state.currentEditPayload)
+
+        pageView?.saveState(outState)
+    }
+
+    override fun onStart() {
+        super.onStart()
+
+        val replay = replayOnStart ?: return
+        replayOnStart = null
+
+        // posted: onStart runs inside the fragment manager's dispatch, where the commitNow()
+        // that closeFailedDocument ends in throws
+        handler.post(replay)
+    }
+
+    private fun load(request: DocumentRequest) {
+        beforeLoad()
+
+        documentLoader.load(request)
+    }
+
+    private fun beforeLoad() {
+        // whatever comes next is rendered with the editing scope there is now
+        renderWhenEditEnds = false
+
+        // the page on screen is about to be published over - see expectNewPage
+        pageView?.expectNewPage()
+
+        // whatever the last load had to say was about the last document. the offer to reopen is
+        // indefinite, so without this it sits over the document that came after it
+        SnackbarHelper.dismiss(requireActivity())
+
+        showProgress()
+
+        // the page that held them is going, and the one replacing it starts with a clean log
+        setEditState(dirty = false, canUndo = false, canRedo = false)
+
+        state.beginLoadIdling()
+    }
+
+    /**
+     * [freshOpen] is false for a load the user did not ask for, which then does not count towards a
+     * review being earned.
+     */
+    fun loadUri(
+        uri: Uri,
+        persistentUri: Boolean,
+        editable: Boolean = false,
+        freshOpen: Boolean = true,
+    ) {
+        initializePageView()
+
+        freshOpenPending = freshOpen
+
+        state.lastRequestedUri = uri
+
+        load(DocumentRequest(uri, persistentUri).apply { this.editable = editable })
+    }
+
+    /** Turns the page's edit mode on or off, without a render - see `PageView.setEditing`. */
+    fun setEditing(editing: Boolean) {
+        // closeDocument() removes this fragment and only then finishes the edit mode
+        if (!isAdded) {
+            return
+        }
+
+        val document = state.lastDocument ?: return
+        requireLastRequest().editable = editing
+
+        if (editing) {
+            proOfferedThisEdit = false
+            staleCells = 0
+
+            // Large files opened in Fast Read Mode (Office or Native PDF) need a full render
+            // when Edit / Mark up PDF is tapped.
+            if (
+                !document.renderedEditable &&
+                    (document.editing != EditingKind.ANNOTATION || document.nativePdfPath != null)
+            ) {
+                renderAgain()
+                return
+            }
+        }
+
+        pageView?.setEditing(document.editing, editing)
+
+        showEditingTools(document, editing)
+
+        if (!editing) {
+            // a keyboard left up over a document that no longer takes typing
+            val imm = requireContext().getSystemService(InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(requireView().windowToken, 0)
+
+            // with edits left on the page, whatever is done with them renders it again anyway
+            if (renderWhenEditEnds && !hasUnsavedEdits()) {
+                renderAgain()
+            }
+        }
+    }
+
+    /**
+     * The pro features were just bought. The editing scope is decided while translating, so the
+     * document is rendered again: at once while it is read, and after the edit mode otherwise, so
+     * that no edit is lost.
+     */
+    fun onUnlocked() {
+        if (!isAdded || state.lastDocument == null) {
+            return
+        }
+
+        if (isEditing()) {
+            renderWhenEditEnds = true
+
+            return
+        }
+
+        renderAgain()
+    }
+
+    /** Drops the page's edits by rendering the cached copy again. */
+    fun discardEdits() {
+        if (!isAdded || state.lastDocument == null) {
+            return
+        }
+
+        // not a new document, and not one the user went and opened either
+        freshOpenPending = false
+
+        reload(requireLastRequest(), requireLastFile())
+    }
+
+    /**
+     * The strip under the bar: what the kind of document takes. A plain text file takes nothing, so
+     * there is no strip over it at all - undo, redo and save are the bar's.
+     */
+    private fun showEditingTools(document: LoadedDocument, editing: Boolean) {
+        when {
+            !editing || !document.editing.isEditable -> editingTools.hide()
+            document.editing == EditingKind.DOCUMENT || document.editing == EditingKind.SHEET ->
+                editingTools.showFormatting(
+                    sheet = document.editing == EditingKind.SHEET,
+                    locked = !Features.advancedEditing,
+                )
+            document.editing == EditingKind.ANNOTATION ->
+                editingTools.showMarking(locked = !Features.advancedEditing)
+            else -> editingTools.hide()
+        }
+    }
+
+    fun undo() {
+        pageView?.undo()
+    }
+
+    fun redo() {
+        pageView?.redo()
+    }
+
+    /** What the page reports while a document is edited. */
+    private val pageEditingListener =
+        object : PageView.EditingListener {
+            override fun onEditChanged(dirty: Boolean, canUndo: Boolean, canRedo: Boolean) {
+                setEditState(dirty, canUndo, canRedo)
+            }
+
+            override fun onEditRefused(reason: String) {
+                showRefusal(reason)
+            }
+
+            override fun onSelectionChanged(style: JSONObject) {
+                editingTools.setSelectionStyle(style)
+            }
+
+            override fun onMarksChanged(count: Int) {
+                // a mark is taken back one at a time and never put back, so there is no redo
+                setEditState(dirty = count > 0, canUndo = count > 0, canRedo = false)
+            }
+
+            override fun onCellsStale(count: Int) {
+                // said only as it grows
+                val grew = count > staleCells
+                staleCells = count
+                if (!grew || !isAdded) {
+                    return
+                }
+
+                SnackbarHelper.show(
+                    requireActivity(),
+                    resources.getQuantityString(R.plurals.edit_cells_stale, count, count),
+                    null,
+                    isIndefinite = false,
+                    isError = false,
+                )
+            }
+        }
+
+    private val editingToolsListener =
+        object : EditingTools.Listener {
+            override fun requestDocumentColors(callback: (List<Int>) -> Unit) {
+                pageView?.requestDocumentColors(callback) ?: callback(emptyList())
+            }
+
+            override fun onToggleStyle(property: String) {
+                analyticsManager.report("edit_format_$property")
+
+                pageView?.toggleStyle(property)
+            }
+
+            override fun onFormat(style: JSONObject) {
+                analyticsManager.report("edit_format_" + style.keys().asSequence().joinToString())
+
+                pageView?.formatStyle(style)
+            }
+
+            override fun onEditStructure(function: String, where: String?) {
+                analyticsManager.report("edit_$function")
+
+                pageView?.editStructure(function, where)
+            }
+
+            override fun onMarkTool(tool: String, color: Int, recolor: Boolean) {
+                analyticsManager.report("edit_mark_$tool")
+
+                pageView?.pressMarkTool(tool, color, EditingTools.INK_WIDTH, recolor) { armed ->
+                    editingTools.setArmedTool(armed)
+                }
+            }
+
+            override fun onLocked() {
+                // bought during this edit: the tools unlock once the page is rendered again
+                if (Features.advancedEditing) {
+                    showUnlockedEditing()
+
+                    return
+                }
+
+                (requireActivity() as MainActivity).offerPass(
+                    when (editingKind) {
+                        EditingKind.ANNOTATION -> MainActivity.ProFeature.PDF
+                        EditingKind.SHEET -> MainActivity.ProFeature.SHEET
+                        else -> MainActivity.ProFeature.FORMATTING
+                    }
+                )
+            }
+        }
+
+    private fun setEditState(dirty: Boolean, canUndo: Boolean, canRedo: Boolean) {
+        if (!::state.isInitialized) {
+            return
+        }
+
+        state.editsDirty = dirty
+
+        (activity as? MainActivity)?.editActionMode?.setUndoState(canUndo, canRedo)
+    }
+
+    /** Says why the page refused an edit, in our words rather than the page's. */
+    private fun showRefusal(reason: String) {
+        if (!isAdded) {
+            return
+        }
+
+        if (reason == "outOfScope" && Features.advancedEditing) {
+            showUnlockedEditing()
+
+            return
+        }
+
+        if (reason == "outOfScope") {
+            // once per edit, not once per refused keystroke
+            if (!proOfferedThisEdit) {
+                proOfferedThisEdit = true
+
+                // a sheet takes nothing past the paragraph scope but a typed formula
+                (requireActivity() as MainActivity).offerPass(
+                    if (editingKind == EditingKind.SHEET) MainActivity.ProFeature.SHEET
+                    else MainActivity.ProFeature.FORMATTING
+                )
+            }
+
+            return
+        }
+
+        val message =
+            when (reason) {
+                "newLine" -> R.string.edit_refused_new_line
+                "formula" -> R.string.edit_refused_formula
+                "formulaInput" -> R.string.edit_refused_formula_input
+                "formulaInvalid" -> R.string.edit_refused_formula_invalid
+                "rich" -> R.string.edit_refused_rich
+                "shapes" -> R.string.edit_refused_shapes
+                "readOnly" -> R.string.edit_refused_read_only
+                "range" -> R.string.edit_refused_range
+                "array" -> R.string.edit_refused_array
+                "sheetCut" -> R.string.edit_refused_sheet_cut
+                else -> R.string.edit_refused_unsupported
+            }
+
+        SnackbarHelper.show(requireActivity(), message, null, isIndefinite = false, isError = false)
+    }
+
+    /**
+     * The pass is held, but the page still has lite's editing scope: it came during this edit, or
+     * while the page was translated.
+     */
+    private fun showUnlockedEditing() {
+        renderWhenEditEnds = true
+
+        SnackbarHelper.show(
+            requireActivity(),
+            R.string.pass_on_editing,
+            null,
+            isIndefinite = false,
+            isError = false,
+        )
+    }
+
+    /** Tells the page whether it may follow the app into night mode - see [DocumentDarkening]. */
+    private fun applyDarkening(file: IdentifiedFile) {
+        pageView?.setDarkeningAllowed(DocumentDarkening.isAllowed(requireContext(), file.mimeType))
+    }
+
+    /**
+     * Flips that answer for every document of this kind, and shows it straight away: darkening is a
+     * webview setting, so nothing is rendered again.
+     */
+    fun toggleDarkening() {
+        val document = state.lastDocument ?: return
+
+        val kind = DocumentDarkening.kindOf(document.file.mimeType)
+        DocumentDarkening.setAllowed(
+            requireContext(),
+            kind,
+            !DocumentDarkening.isAllowed(requireContext(), document.file.mimeType),
+        )
+
+        applyDarkening(document.file)
+
+        // the row says what tapping it does, and what it does has just changed
+        prepareActions(document)
+    }
+
+    /**
+     * The document again, for what is decided while translating: the margins [PaginationSetting]
+     * now says, or the editing scope that the pass brings.
+     */
+    fun renderAgain() {
+        if (!isAdded) {
+            return
+        }
+
+        // the page is thrown away and translated again, so where the reader had got to is carried
+        // by hand - it is the same document, and they did not ask to be put back at the top
+        positionToRestore =
+            ReadingPosition(
+                maxOf(state.lastSelectedTab, 0),
+                pageView?.verticalScrollFraction ?: 0f,
+            )
+
+        // not a new document, and not one the user went and opened either
+        freshOpenPending = false
+
+        reload(requireLastRequest(), requireLastFile())
+    }
+
+    /** The same document again, rendered differently - see [DocumentLoader.reload]. */
+    private fun reload(request: DocumentRequest, file: IdentifiedFile) {
+        beforeLoad()
+
+        documentLoader.reload(request, file)
+    }
+
+    /**
+     * Collects whatever the save needs and runs [callback] - exactly once. A full save writes the
+     * file as it is on disk, so it has nothing to ask the page for.
+     */
+    fun prepareSave(callback: Runnable, fullSave: Boolean) {
+        val pageView = this.pageView
+        val document = state.lastDocument
+
+        if (fullSave || pageView == null || document == null) {
+            state.currentEditPayload = null
+
+            callback.run()
+
+            return
+        }
+
+        pageView.requestEditPayload(document.editing) { payload ->
+            state.currentEditPayload = payload
+
+            callback.run()
+        }
+    }
+
+    fun save(outFile: Uri?) {
+        if (outFile == null) {
+            SnackbarHelper.show(
+                requireActivity(),
+                R.string.toast_error_save_nofile,
+                null,
+                isIndefinite = true,
+                isError = true,
+            )
+
+            return
+        }
+
+        documentLoader.save(requireLastDocument(), outFile, state.currentEditPayload)
+    }
+
+    private fun unload() {
+        // nothing left to save or to switch tabs on. the request and the file stay: they are what
+        // the reopen offer raised over this works from
+        state.lastDocument = null
+
+        // guarded like resetTabs below: a load can fail before there is a view to put right
+        if (::actions.isInitialized) {
+            actions.setActions(emptyList(), emptyList())
+        }
+
+        resetTabs()
+    }
+
+    private fun resetTabs() {
+        if (::tabLayout.isInitialized) {
+            tabLayout.clearOnTabSelectedListeners()
+            tabLayout.removeAllTabs()
+            tabLayout.visibility = View.GONE
+        }
+
+        state.lastSelectedTab = -1
+    }
+
+    /** Rebuilds document actions whenever a document loads or its display settings change. */
+    private fun prepareActions(document: LoadedDocument) {
+        // whether editing is on offer is the core's answer, not a list of formats kept here: it
+        // knows which of the documents it renders it can also write back, which is why neither the
+        // legacy binary formats nor the spreadsheets of issue #442 need naming
+        val edit =
+            when (document.editing) {
+                EditingKind.NONE -> null
+                // the same icon as below: one button, and the label is what separates them
+                EditingKind.ANNOTATION ->
+                    DocumentActions.Action(
+                        DocumentActions.ACTION_EDIT,
+                        R.string.menu_annotate,
+                        R.drawable.ic_edit,
+                    )
+                else ->
+                    DocumentActions.Action(
+                        DocumentActions.ACTION_EDIT,
+                        R.string.menu_edit,
+                        R.drawable.ic_edit,
+                    )
+            }
+
+        // what the display rows offer is the opposite of what is on screen, so each says what
+        // tapping it does rather than what it is called
+        val night =
+            DocumentActions.Action(
+                DocumentActions.ACTION_NIGHT_MODE,
+                if (NightModeSetting.isNight(requireContext())) R.string.menu_day_mode
+                else R.string.menu_night_mode,
+                R.drawable.ic_lightbulb,
+            )
+
+        // only while the app is dark: below that the webview darkens nothing whatever it is
+        // allowed, so the row would be a switch with nothing on the other end
+        val darkening =
+            if (!NightModeSetting.isNight(requireContext())) null
+            else {
+                val kind = DocumentDarkening.kindOf(document.file.mimeType)
+                val darkened = DocumentDarkening.isAllowed(requireContext(), document.file.mimeType)
+
+                DocumentActions.Action(
+                    DocumentActions.ACTION_DOCUMENT_DARKENING,
+                    // it is remembered for the kind, not for the file, so it says which kind
+                    when (kind) {
+                        DocumentDarkening.Kind.PDF ->
+                            if (darkened) R.string.menu_pdfs_light else R.string.menu_pdfs_dark
+                        DocumentDarkening.Kind.IMAGE ->
+                            if (darkened) R.string.menu_images_light else R.string.menu_images_dark
+                        DocumentDarkening.Kind.DOCUMENT ->
+                            if (darkened) R.string.menu_documents_light
+                            else R.string.menu_documents_dark
+                    },
+                    R.drawable.ic_invert_colors,
+                )
+            }
+
+        // odrcore applies them to a text document and nothing else, so anywhere else the row would
+        // render the document again to show nothing new - see PaginationSetting.affects
+        val margins =
+            if (!PaginationSetting.affects(document.file.mimeType)) null
+            else
+                DocumentActions.Action(
+                    DocumentActions.ACTION_PAGE_MARGINS,
+                    if (PaginationSetting.isEnabled(requireContext())) R.string.menu_fit_to_screen
+                    else R.string.menu_page_borders,
+                    R.drawable.ic_menu_book,
+                )
+
+        // last, so the furthest from the thumb: lite's pass and foss's sponsors. pro has paid
+        val support =
+            if (!(requireActivity() as MainActivity).offersSupport()) null
+            else
+                DocumentActions.Action(
+                    DocumentActions.ACTION_SUPPORT,
+                    R.string.menu_support,
+                    R.drawable.ic_favorite,
+                )
+
+        // the order they unfold in, most wanted first - and what a reader reaches for mid-document
+        // is how it is displayed, not what else can be done to it
+        val unfolding =
+            listOfNotNull(
+                night,
+                darkening,
+                margins,
+                DocumentActions.Action(
+                    DocumentActions.ACTION_FULLSCREEN,
+                    R.string.menu_fullscreen,
+                    R.drawable.ic_fullscreen,
+                ),
+                DocumentActions.Action(
+                    DocumentActions.ACTION_TTS,
+                    R.string.menu_tts,
+                    R.drawable.ic_volume_up,
+                ),
+                DocumentActions.Action(
+                    DocumentActions.ACTION_SHARE,
+                    R.string.menu_share,
+                    R.drawable.ic_share,
+                ),
+                DocumentActions.Action(
+                    DocumentActions.ACTION_PRINT,
+                    R.string.menu_cloud_print,
+                    R.drawable.ic_print,
+                ),
+                DocumentActions.Action(
+                    DocumentActions.ACTION_OPEN_WITH,
+                    R.string.menu_open_with,
+                    R.drawable.ic_open_in_new,
+                ),
+                DocumentActions.Action(
+                    DocumentActions.ACTION_SAVE,
+                    R.string.action_edit_save,
+                    R.drawable.ic_save,
+                ),
+                support,
+            )
+
+        // Edit above Search, not below it: Search is offered for every document and Edit is not,
+        // so this is the order that keeps the button nearest the thumb the same one throughout
+        actions.setActions(
+            listOfNotNull(
+                edit,
+                DocumentActions.Action(
+                    DocumentActions.ACTION_SEARCH,
+                    R.string.menu_search,
+                    R.drawable.ic_search,
+                ),
+            ),
+            unfolding,
+        )
+    }
+
+    /**
+     * Stores the bottom inset until the action buttons exist. The document itself draws under the
+     * gesture bar.
+     */
+    fun setBottomInset(inset: Int) {
+        bottomInset = inset
+
+        if (::actions.isInitialized) {
+            actions.setBottomInset(inset)
+        }
+    }
+
+    /** Takes the buttons away while the document has the screen to itself. */
+    fun setActionsVisible(visible: Boolean) {
+        if (!::actions.isInitialized) {
+            return
+        }
+
+        actions.collapse()
+        actions.visibility = if (visible) View.VISIBLE else View.GONE
+    }
+
+    /**
+     * Whether an outcome for [request] can be acted on now. If not, [replay] is what [onStart] runs
+     * instead - it has to be the caller's own callback, or a failure comes back as a success.
+     */
+    private fun isActivityReadyForOutcome(
+        request: DocumentRequest,
+        file: IdentifiedFile?,
+        replay: () -> Unit,
+    ): Boolean {
+        val lastRequestedUri = state.lastRequestedUri
+        if (lastRequestedUri != null && lastRequestedUri != request.uri) {
+            crashManager.log("dropping result of abandoned load: " + request.uri)
+
+            return false
+        }
+
+        if (activity == null || isStateSaved) {
+            replayOnStart = replay
+
+            return false
+        }
+
+        // needs to be kept for errors too for features like "Open With" to work
+        state.lastRequest = request
+        state.lastFile = file
+
+        replayOnStart = null
+
+        return true
+    }
+
+    override fun onLoadSuccess(document: LoadedDocument) {
+        if (
+            !isActivityReadyForOutcome(document.request, document.file) { onLoadSuccess(document) }
+        ) {
+            return
+        }
+
+        state.lastDocument = document
+
+        val activity = requireActivity()
+        val file = document.file
+
+        // before the page is put in below, so it is drawn the way it is going to stay
+        applyDarkening(file)
+
+        // the mode it is meant to be in, which a save carries over to the written document
+        pageView?.setEditing(document.editing, document.request.editable)
+        showEditingTools(document, document.request.editable)
+
+        analyticsManager.setCurrentScreen(activity, file.mimeType ?: UNKNOWN_FILE_TYPE)
+
+        // clears lastSelectedTab, so what renderAgain put aside is read after it
+        resetTabs()
+
+        val restored = positionToRestore
+        positionToRestore = null
+
+        // always, and not only when there is something to put back: a reload that failed on the
+        // way here would otherwise leave its fraction waiting for the next document opened
+        pageView?.restoreScrollFraction(restored?.scrollFraction ?: 0f)
+
+        val nativePdfPath = document.nativePdfPath
+        if (nativePdfPath != null) {
+            showNativePdf(nativePdfPath)
+        } else {
+            if (pageView == null) {
+                initializePageView()
+                applyDarkening(file)
+                pageView?.setEditing(document.editing, document.request.editable)
+                pageView?.restoreScrollFraction(restored?.scrollFraction ?: 0f)
+            }
+            val titles = document.partTitles
+            val pages = titles.size
+            if (pages > 1) {
+                addTabs(titles)
+
+                tabLayout.getTabAt(restored?.tab?.coerceAtMost(pages - 1) ?: 0)?.select()
+            } else if (pages == 1) {
+                loadData(document.partUris[0].toString())
+
+                // with tabs it is the tab listener that says this
+                reportSheetCut(document, 0)
+            }
+        }
+
+        prepareActions(document)
+
+        // the escape hatch for a file we show rather than read: an image, an archive listing.
+        // the core's answer, not the mime type: a markdown file is read as prose while its bytes
+        // are still named text/plain
+        if (!document.readsAsDocument) {
+            offerReopen(activity, R.string.toast_hint_unsupported_file, false)
+        }
+
+        dismissProgress()
+
+        state.endLoadIdling()
+
+        // only a fresh open counts - reloadUri and the webview reach here mid-task.
+        // a save reloads through loadUri and so still counts, which is wanted.
+        // the ask itself waits for the document to be closed again, where nothing is pending
+        if (freshOpenPending) {
+            freshOpenPending = false
+
+            ReviewInvitation.recordDocumentOpen(activity)
+            (activity as? MainActivity)?.onDocumentShown()
+        }
+    }
+
+    override fun onError(request: DocumentRequest, file: IdentifiedFile?, error: Throwable) {
+        if (!isActivityReadyForOutcome(request, file) { onError(request, file, error) }) {
+            return
+        }
+
+        val activity = requireActivity()
+
+        unload()
+        dismissProgress()
+
+        when {
+            error is FileNotFoundException ->
+                offerReopen(activity, R.string.toast_error_find_file, true)
+            error is OutOfMemoryError ->
+                offerReopen(activity, R.string.toast_error_out_of_memory, true)
+            error is CoreLoader.NetworkDenied -> {
+                state.endLoadIdling()
+                giveUp(activity)
+
+                offerNetworkPermission(activity)
+
+                return
+            }
+            // unreadable, or named and still not openable
+            else -> {
+                // nothing is ever going to be shown for this file, so drop back to the
+                // landing screen and let the dialog come up over that
+                state.endLoadIdling()
+                giveUp(activity)
+
+                offerContact(activity)
+
+                return
+            }
+        }
+
+        giveUp(activity)
+
+        state.endLoadIdling()
+    }
+
+    /**
+     * Handles rendering failures reported after [onLoadSuccess], returning to the landing screen
+     * with a contact offer.
+     */
+    fun onPageFailed() {
+        // already given up on, or a second view of the same failure
+        if (state.lastDocument == null) {
+            return
+        }
+
+        if (activity == null || isStateSaved) {
+            replayOnStart = { onPageFailed() }
+
+            return
+        }
+
+        val activity = requireActivity()
+
+        analyticsManager.report(
+            "page_failed",
+            AnalyticsConstants.PARAM_CONTENT_TYPE,
+            state.lastFile?.mimeType,
+        )
+
+        unload()
+        dismissProgress()
+
+        giveUp(activity)
+
+        offerContact(activity)
+    }
+
+    override fun onEncrypted(request: DocumentRequest, file: IdentifiedFile, canDecrypt: Boolean) {
+        if (!isActivityReadyForOutcome(request, file) { onEncrypted(request, file, canDecrypt) }) {
+            return
+        }
+
+        val activity = requireActivity()
+
+        unload()
+        dismissProgress()
+
+        if (!canDecrypt) {
+            // no password opens one of these; another app might, which is what the bar offers
+            offerReopen(activity, R.string.toast_error_cannot_decrypt, true)
+            giveUp(activity)
+
+            state.endLoadIdling()
+
+            return
+        }
+
+        val builder = AlertDialog.Builder(activity)
+        builder.setTitle(R.string.toast_error_password_protected)
+
+        val input = EditText(activity)
+        input.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        builder.setView(input)
+
+        builder.setPositiveButton(getString(android.R.string.ok)) { dialog, _ ->
+            request.password = input.text.toString()
+
+            // close dialog before progress is shown again
+            dialog.dismiss()
+
+            // the file is already in the cache - only the key to it was missing
+            reload(request, file)
+        }
+        builder.setNegativeButton(getString(android.R.string.cancel), null)
+        builder.show()
+
+        // after show(), so espresso does not go idle until the dialog is on screen
+        state.endLoadIdling()
+    }
+
+    override fun onUnsupported(request: DocumentRequest, file: IdentifiedFile) {
+        if (!isActivityReadyForOutcome(request, file) { onUnsupported(request, file) }) {
+            return
+        }
+
+        val activity = requireActivity()
+
+        unload()
+        dismissProgress()
+
+        offerReopen(activity, R.string.toast_error_illegal_file_reopen, true)
+        giveUp(activity)
+
+        state.endLoadIdling()
+    }
+
+    override fun onSaveSuccess(target: Uri) {
+        state.currentEditPayload = null
+
+        SnackbarHelper.show(
+            requireActivity(),
+            R.string.toast_edit_status_saved,
+            null,
+            isIndefinite = false,
+            isError = false,
+        )
+
+        // the written document, in the mode the user left the old one in
+        loadUri(
+            target,
+            PersistedUriPermissions.isRetained(requireContext(), target),
+            requireLastRequest().editable,
+            freshOpen = false,
+        )
+    }
+
+    override fun onSaveError() {
+        state.currentEditPayload = null
+
+        SnackbarHelper.show(
+            requireActivity(),
+            R.string.toast_error_save_failed,
+            null,
+            isIndefinite = true,
+            isError = true,
+        )
+    }
+
+    /**
+     * Closes a failed document while retaining its error message. Password prompts keep the
+     * document open.
+     */
+    private fun giveUp(activity: Activity) {
+        (activity as MainActivity).closeFailedDocument()
+    }
+
+    /**
+     * Explains that the app is denied a socket, as GrapheneOS does without the Network permission,
+     * and offers the app's settings to grant it.
+     */
+    private fun offerNetworkPermission(activity: Activity) {
+        analyticsManager.report("network_permission_offer")
+
+        // strings off the activity: giveUp() already detached this fragment
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.dialog_network_denied_title)
+            .setMessage(R.string.dialog_network_denied)
+            .setPositiveButton(R.string.dialog_network_denied_settings) { _, _ ->
+                val intent =
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.fromParts("package", activity.packageName, null),
+                    )
+
+                activity.startActivity(intent)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun offerContact(activity: Activity) {
+        analyticsManager.report("contact_offer")
+
+        // its own content view rather than setMessage plus the builder's buttons - see
+        // dialog_broken_file.xml. strings off the activity: giveUp() already detached this
+        // fragment, and its own getString() would throw
+        val builder = MaterialAlertDialogBuilder(activity)
+        val view = LayoutInflater.from(builder.context).inflate(R.layout.dialog_broken_file, null)
+
+        val dialog = builder.setTitle(R.string.dialog_broken_file_title).setView(view).show()
+
+        view.findViewById<View>(R.id.dialog_broken_file_contact).setOnClickListener {
+            contactSupport(activity)
+
+            dialog.dismiss()
+        }
+        view.findViewById<View>(R.id.dialog_broken_file_ok).setOnClickListener {
+            dialog.dismiss()
+        }
+
+        // the address is clickable too, through the same guarded launch as the button rather
+        // than autoLink - TextView's own mailto handler throws where there is no mail app.
+        // a translation that dropped the address just leaves the message as plain text
+        val message = view.findViewById<TextView>(R.id.dialog_broken_file_message)
+        val address = activity.getString(R.string.support_email)
+        val text = SpannableString(message.text)
+        val start = text.indexOf(address)
+        if (start >= 0) {
+            text.setSpan(
+                object : ClickableSpan() {
+                    override fun onClick(widget: View) {
+                        contactSupport(activity)
+
+                        dialog.dismiss()
+                    }
+                },
+                start,
+                start + address.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE,
+            )
+
+            message.text = text
+            message.movementMethod = LinkMovementMethod.getInstance()
+        }
+    }
+
+    private fun contactSupport(activity: Activity) {
+        val intent =
+            Intent(
+                Intent.ACTION_SENDTO,
+                "mailto:${activity.getString(R.string.support_email)}".toUri(),
+            )
+        intent.putExtra(Intent.EXTRA_SUBJECT, activity.getString(R.string.app_title))
+
+        try {
+            activity.startActivity(intent)
+        } catch (e: ActivityNotFoundException) {
+            // no mail app - the address is in the dialog either way, so say nothing more
+            crashManager.log(e)
+        }
+    }
+
+    private fun offerReopen(activity: Activity, description: Int, isIndefinite: Boolean) {
+        // taken here rather than when the button is tapped: the bar is about the document that
+        // raised it, and it outlives the fragment on its way over the landing screen
+        val request = requireLastRequest()
+        val file = state.lastFile
+
+        analyticsManager.report(
+            "reopen_offer",
+            AnalyticsConstants.PARAM_CONTENT_TYPE,
+            file?.mimeType,
+            AnalyticsConstants.PARAM_CONTENT,
+            request.uri,
+        )
+
+        SnackbarHelper.show(
+            activity,
+            description,
+            { doReopen(activity, request, file, share = false) },
+            isIndefinite = isIndefinite,
+            isError = false,
+        )
+    }
+
+    /**
+     * Names what the sheet on screen leaves out. Nothing is offered beyond the numbers: the budget
+     * is what the WebView can hold, not a preference.
+     */
+    private fun reportSheetCut(document: LoadedDocument, part: Int) {
+        val cut = document.partCuts.getOrNull(part)
+
+        if (cut == null) {
+            if (sheetCutReported) {
+                sheetCutReported = false
+
+                SnackbarHelper.dismiss(requireActivity())
+            }
+
+            return
+        }
+
+        SnackbarHelper.show(
+            requireActivity(),
+            describeSheetCut(cut),
+            null,
+            isIndefinite = false,
+            isError = false,
+        )
+
+        sheetCutReported = true
+    }
+
+    private fun describeSheetCut(cut: SheetCut): String {
+        val numbers = NumberFormat.getIntegerInstance()
+
+        return when {
+            cut.rowsWereCut && cut.columnsWereCut ->
+                getString(
+                    R.string.toast_hint_sheet_cut_rows_and_columns,
+                    numbers.format(cut.renderedRows),
+                    numbers.format(cut.contentRows),
+                    numbers.format(cut.renderedColumns),
+                    numbers.format(cut.contentColumns),
+                )
+            cut.columnsWereCut ->
+                getString(
+                    R.string.toast_hint_sheet_cut_columns,
+                    numbers.format(cut.renderedColumns),
+                    numbers.format(cut.contentColumns),
+                )
+            else ->
+                getString(
+                    R.string.toast_hint_sheet_cut_rows,
+                    numbers.format(cut.renderedRows),
+                    numbers.format(cut.contentRows),
+                )
+        }
+    }
+
+    fun openWith(activity: Activity) {
+        doReopen(activity, requireLastRequest(), state.lastFile, share = false)
+    }
+
+    fun share(activity: Activity) {
+        doReopen(activity, requireLastRequest(), state.lastFile, share = true)
+    }
+
+    private fun doReopen(
+        activity: Activity,
+        request: DocumentRequest,
+        file: IdentifiedFile?,
+        share: Boolean,
+    ) {
+        // nothing was read whole, so there is no copy of ours to hand on
+        if (file == null) {
+            startReopen(activity, request.uri, null, true, share)
+
+            return
+        }
+
+        // having a file is having read it whole: what is handed on is our copy, under a name the
+        // receiving app can make sense of
+        documentLoader.copyForHandover(file) { handoverUri ->
+            // the reopen bar outlives the fragment, and the copy outlives the tap
+            if (activity.isFinishing || activity.isDestroyed) {
+                return@copyForHandover
+            }
+
+            startReopen(activity, handoverUri ?: request.uri, file.mimeType, true, share)
+        }
+    }
+
+    private fun startReopen(
+        activity: Activity,
+        reopenUri: Uri,
+        fileType: String?,
+        grantPermission: Boolean,
+        share: Boolean,
+    ) {
+        val intent = Intent()
+
+        intent.action = if (share) Intent.ACTION_SEND else Intent.ACTION_VIEW
+
+        if (fileType != null) {
+            intent.setDataAndType(reopenUri, fileType)
+        } else {
+            intent.data = reopenUri
+        }
+
+        if (share) {
+            intent.putExtra(Intent.EXTRA_STREAM, reopenUri)
+        }
+
+        if (grantPermission) {
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        val logPrefix = if (share) "share" else "reopen"
+
+        val chooserIntent =
+            Intent.createChooser(intent, activity.getString(R.string.reopen_chooser_title))
+
+        try {
+            activity.startActivity(chooserIntent)
+
+            analyticsManager.report(
+                logPrefix + "_success",
+                AnalyticsConstants.PARAM_CONTENT_TYPE,
+                fileType,
+            )
+        } catch (e: Throwable) {
+            crashManager.log(e)
+
+            analyticsManager.report(
+                logPrefix + "_failed",
+                AnalyticsConstants.PARAM_CONTENT_TYPE,
+                fileType,
+            )
+
+            if (grantPermission) {
+                // if we're trying to reopen the originalUri, the provider might decline the request
+                startReopen(activity, reopenUri, fileType, false, share)
+            }
+        }
+    }
+
+    private fun showProgress() {
+        // getParentFragmentManager() throws when the fragment is not attached, where the
+        // deprecated getFragmentManager() used to return null
+        if (!isAdded) {
+            return
+        }
+
+        val fragmentManager = parentFragmentManager
+
+        if (progressDialog == null) {
+            progressDialog =
+                fragmentManager.findFragmentByTag(ProgressDialogFragment.FRAGMENT_TAG)
+                    as ProgressDialogFragment?
+        }
+
+        if (progressDialog != null) {
+            return
+        }
+
+        try {
+            val progressDialog = ProgressDialogFragment()
+            this.progressDialog = progressDialog
+
+            progressDialog.show(fragmentManager, ProgressDialogFragment.FRAGMENT_TAG)
+        } catch (e: IllegalStateException) {
+            // sometimes called while activity is in background
+            crashManager.log(e)
+
+            progressDialog = null
+        }
+    }
+
+    private fun dismissProgress() {
+        if (progressDialog == null && isAdded) {
+            progressDialog =
+                parentFragmentManager.findFragmentByTag(ProgressDialogFragment.FRAGMENT_TAG)
+                    as ProgressDialogFragment?
+        }
+
+        try {
+            progressDialog?.dismiss()
+        } catch (e: IllegalStateException) {
+            // sometimes called while activity is in background
+            crashManager.log(e)
+        }
+
+        progressDialog = null
+    }
+
+    private val tabSelectedListener =
+        object : TabLayout.OnTabSelectedListener {
+            override fun onTabSelected(tab: TabLayout.Tab) {
+                val lastDocument = requireLastDocument()
+
+                // an edited document must not switch away from the page being edited,
+                // so the previous tab is re-selected instead
+                if (lastDocument.request.editable && state.lastSelectedTab >= 0) {
+                    // reselecting from inside onTabSelected() does not take effect
+                    tabLayout.postDelayed(
+                        { tabLayout.getTabAt(state.lastSelectedTab)?.select() },
+                        1,
+                    )
+
+                    return
+                }
+
+                // in every mode, so restoreTabs() puts the indicator back on the page
+                // the user was looking at after the view is recreated
+                state.lastSelectedTab = tab.position
+
+                loadData(lastDocument.partUris[tab.position].toString())
+
+                reportSheetCut(lastDocument, tab.position)
+            }
+
+            override fun onTabUnselected(tab: TabLayout.Tab) {}
+
+            override fun onTabReselected(tab: TabLayout.Tab) {}
+        }
+
+    private fun loadData(url: String) {
+        pageView?.loadUrl(url)
+    }
+
+    private fun requireLastRequest(): DocumentRequest =
+        checkNotNull(state.lastRequest) { "nothing was loaded yet" }
+
+    private fun requireLastFile(): IdentifiedFile =
+        checkNotNull(state.lastFile) { "nothing was read yet" }
+
+    private fun requireLastDocument(): LoadedDocument =
+        checkNotNull(state.lastDocument) { "no document is open" }
+
+    @get:VisibleForTesting
+    val lastDocument: LoadedDocument?
+        get() = state.lastDocument
+
+    @get:VisibleForTesting
+    val lastRequest: DocumentRequest?
+        get() = state.lastRequest
+
+    fun hasLastResult(): Boolean {
+        // the activity can hold a freshly constructed fragment that has not been created yet
+        return ::state.isInitialized && state.lastRequest != null
+    }
+
+    /** Whether the document is in edit mode. */
+    fun isEditing(): Boolean = ::state.isInitialized && state.lastRequest?.editable == true
+
+    /** Whether the page holds edits or marks no save has written. */
+    fun hasUnsavedEdits(): Boolean = ::state.isInitialized && state.editsDirty
+
+    /** Our copy of the document, where it prints itself - see [PrintingManager.printsOriginal]. */
+    fun printableOriginal(): File? {
+        val document = (if (::state.isInitialized) state.lastDocument else null) ?: return null
+        if (
+            !PrintingManager.printsOriginal(
+                document.file.mimeType,
+                document.request.password != null,
+                hasUnsavedEdits(),
+            )
+        ) {
+            return null
+        }
+        return FileCache.getCacheFile(requireContext(), document.file.cacheUri)
+    }
+
+    val editingKind: EditingKind
+        get() = state.lastDocument?.editing ?: EditingKind.NONE
+
+    /** The paper the document is laid out for - see [CoreLoader.pageSize]. */
+    val pageSize: PageSize?
+        get() = if (::state.isInitialized) state.lastDocument?.pageSize else null
+
+    /** The language the document states - see [CoreLoader.locale]. */
+    val locale: String?
+        get() = if (::state.isInitialized) state.lastDocument?.locale else null
+
+    val lastFileType: String?
+        get() = state.lastFile?.mimeType
+
+    val lastFilename: String?
+        get() = state.lastFile?.filename
+
+    override fun onDestroyView() {
+        super.onDestroyView()
+
+        // the row outlives this view, and closing a document ends no edit mode here
+        if (::editingTools.isInitialized) {
+            editingTools.hide()
+            editingTools.listener = null
+        }
+
+        if (::documentLoader.isInitialized) {
+            documentLoader.listener = null
+        }
+
+        // no callback is coming, except on a configuration change - there the recreated
+        // fragment inherits both the listener and the view model
+        if (!requireActivity().isChangingConfigurations) {
+            state.endLoadIdling()
+        }
+
+        clearNativePdf()
+        pageView?.destroy()
+    }
+
+    private companion object {
+        const val SAVED_KEY_LAST_REQUEST = "LAST_REQUEST"
+        const val SAVED_KEY_LAST_FILE = "LAST_FILE"
+        const val SAVED_KEY_LAST_DOCUMENT = "LAST_DOCUMENT"
+        const val SAVED_KEY_CURRENT_EDIT_PAYLOAD = "CURRENT_HTML_DIFF"
+
+        /** What the analytics screen name is when nothing could name the bytes. */
+        const val UNKNOWN_FILE_TYPE = "N/A"
+    }
+}
