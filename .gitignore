@@ -1,0 +1,35 @@
+# Built application files
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+
+# Generated files
+bin/
+gen/
+out/
+
+# Gradle & Kotlin caches
+.gradle/
+.kotlin/
+build/
+app/build/
+
+# Local configuration & secrets
+local.properties
+*.jks
+*.keystore
+
+# IDE & OS
+*.iml
+.idea/
+.navigation/
+.cxx/
+.externalNativeBuild/
+.DS_Store
+*.log
+__pycache__/
+*.pyc
+venv/
+.claude/
