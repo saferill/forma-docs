@@ -7,6 +7,7 @@
 
 **A modern, offline-first, open-source Android document reader & editor.**
 
+[![Android CI](https://img.shields.io/github/actions/workflow/status/saferill/forma-docs/build.yml?style=for-the-badge&label=Build)](https://github.com/saferill/forma-docs/actions/workflows/build.yml)
 [![Latest Release](https://img.shields.io/github/v/release/saferill/forma-docs?style=for-the-badge&color=354B9C)](https://github.com/saferill/forma-docs/releases/latest)
 [![License: MPL-2.0](https://img.shields.io/badge/License-MPL--2.0-2E6A60?style=for-the-badge)](LICENSE)
 [![Android](https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-3DDC84?style=for-the-badge&logo=android&logoColor=white)](https://github.com/saferill/forma-docs/releases)
