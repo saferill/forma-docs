@@ -219,10 +219,20 @@ class MainActivity : AppCompatActivity() {
             }
 
             val outFile = result.data?.data ?: return@registerForActivityResult
-            PersistedUriPermissions.takeRead(this, outFile)
+            try {
+                contentResolver.takePersistableUriPermission(
+                    outFile,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+                )
+            } catch (_: SecurityException) {
+                PersistedUriPermissions.takeRead(this, outFile)
+            }
 
             if (template.writeTo(this, outFile)) {
                 loadUri(outFile)
+                // Keep outFile as the save target so pressing Save overwrites this exact file
+                // instead of prompting Save As a second time and creating a duplicate.
+                lastSaveUri = outFile
             } else {
                 SnackbarHelper.show(
                     this,
