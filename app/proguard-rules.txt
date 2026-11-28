@@ -1,0 +1,17 @@
+# libodr_jni.so resolves these by name: FindClass for HtmlConfig, HtmlPage, HtmlResource
+# and the Html result holders, GetFieldID for every HtmlConfig field, and the native
+# methods are bound by signature. it also constructs the OdrException subclasses when
+# translating C++ exceptions. r8 must not rename or strip any of it - the failure only
+# shows up in minified builds, at runtime, as a null field id or a NoSuchMethodError.
+-keep class app.opendocument.core.** { *; }
+
+# play-services-ads drags in androidx.work, whose WorkDatabase androidx.startup builds on
+# every cold start. room 2.2.5's own keep rule names no members, and r8 in full mode reads
+# that as "the members are fair game" - it drops WorkDatabase_Impl's no-arg constructor and
+# startup dies on "Failed to create an instance of androidx.work.impl.WorkDatabase". room
+# fixed the rule in 2.7.0, so this can go once work-runtime pulls room that far (2.11 does).
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+
+-keepattributes *Annotation*
+-keepattributes SourceFile,LineNumberTable
+-keep public class * extends java.lang.Exception

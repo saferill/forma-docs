@@ -1,0 +1,143 @@
+plugins {
+    alias(libs.plugins.android.application)
+}
+
+// Release signing is optional. Empty credentials count as absent; see README.
+def signingSetting = { String property, String environmentVariable ->
+    providers.gradleProperty(property)
+            .orElse(providers.environmentVariable(environmentVariable))
+            .filter { !it.isEmpty() }
+}
+def releaseKeystore = signingSetting('forma.keystore', 'FORMA_KEYSTORE')
+def releaseKeystorePassword = signingSetting('forma.keystorePassword', 'FORMA_KEYSTORE_PASSWORD')
+def releaseKeyAlias = signingSetting('forma.keyAlias', 'FORMA_KEY_ALIAS')
+def releaseKeyPassword = signingSetting('forma.keyPassword', 'FORMA_KEY_PASSWORD')
+def hasReleaseSigning = releaseKeystore.isPresent() && releaseKeystorePassword.isPresent()
+
+// Release versions come from forma.version or FORMA_VERSION; other builds use 1.0.0.
+def parseVersion = { String version ->
+    // split rather than tokenize, which would swallow the empty part in '4..8'
+    def parts = (version - ~/^v/).split('\\.', -1) as List
+    // Require all three components; never pad missing version parts.
+    if (parts.size() != 3 || !parts.every { it ==~ /\d+/ }) {
+        throw new GradleException(
+                "forma.version must look like 1.0.0 or v1.0.0, not '${version}'")
+    }
+    def numbers = parts*.toInteger()
+    // Encode each component in two digits: 1.0.0 becomes 10000.
+    if (numbers.any { it > 99 }) {
+        // Reject components that would collide in the version code.
+        throw new GradleException("every part of '${version}' has to be below 100 for the " +
+                "two-digits-per-part version code to stay unambiguous")
+    }
+    [name: numbers.join('.'), code: numbers[0] * 10000 + numbers[1] * 100 + numbers[2]]
+}
+def requestedVersion = providers.gradleProperty('forma.version')
+        .orElse(providers.environmentVariable('FORMA_VERSION'))
+        .filter { !it.isEmpty() }
+def appVersion = requestedVersion.isPresent()
+        ? parseVersion(requestedVersion.get())
+        : [name: '1.0.0', code: 10000]
+
+android {
+    defaultConfig {
+        applicationId = "com.formadocs.app"
+        minSdk = 26
+        targetSdk = 36
+
+        // here rather than in AndroidManifest.xml: this one wins in the merged manifest,
+        // so a copy there could only ever disagree
+        versionCode = appVersion.code
+        versionName = appVersion.name
+
+        testApplicationId = "com.formadocs.app.test"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile = file(releaseKeystore.get())
+                storePassword = releaseKeystorePassword.get()
+                keyAlias = releaseKeyAlias.getOrElse("formadocs")
+                keyPassword = releaseKeyPassword.getOrElse(releaseKeystorePassword.get())
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = true
+            shrinkResources = true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.txt'
+            ndk.debugSymbolLevel = "full"
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.release
+            }
+        }
+    }
+
+    bundle {
+        language {
+            enableSplit = false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    lint {
+        // Fail builds on lint errors, including APIs unavailable at minSdk.
+        abortOnError = true
+
+        // warnings stay warnings for now - there is a backlog of them (unused
+        // resources, typography, rtl) that is not worth blocking builds on
+        warningsAsErrors = false
+
+        // consumed by github code scanning, so findings show up inline on PRs
+        sarifReport = true
+        htmlReport = true
+    }
+    buildFeatures {
+        buildConfig = true
+    }
+    // Internal package for Kotlin, R, and BuildConfig; independent of applicationId.
+    namespace = 'com.formadocs.app'
+    // The app compiles no native code, but the core AAR ships libraries with debug info.
+    // This NDK strips them and extracts their symbols. Without it, AGP only warns.
+    ndkVersion = libs.versions.ndk.get()
+    // ahead of targetSdk on purpose: compiling against newer APIs is independent of
+    // opting in to their runtime behavior. androidx.core 1.19.0 requires 37.
+    compileSdk = 37
+}
+
+dependencies {
+    // odrcore's JNI bindings, java and native in one AAR (see settings.gradle)
+    implementation libs.odr.core.android
+
+    implementation libs.androidx.appcompat
+    implementation libs.androidx.core
+    implementation libs.androidx.core.splashscreen
+    implementation libs.material
+    implementation libs.androidx.webkit
+    implementation libs.androidx.recyclerview
+    implementation libs.androidx.lifecycle.viewmodel
+    implementation libs.androidx.lifecycle.livedata
+
+    testImplementation libs.junit
+
+    androidTestImplementation libs.espresso.core
+    androidTestImplementation libs.espresso.intents
+    // RecyclerViewActions: the landing screen is one list, and what a test wants to reach
+    // is regularly a row that has not been bound yet on a small screen
+    androidTestImplementation libs.espresso.contrib
+    androidTestImplementation libs.androidx.test.rules
+    androidTestImplementation libs.androidx.test.runner
+    androidTestImplementation libs.androidx.test.junit
+    // only the debug variant of OpenFileIdling touches espresso, so the release apk
+    // does not ship test infrastructure
+    debugImplementation libs.espresso.idling.resource
+    implementation libs.androidx.annotation
+}
