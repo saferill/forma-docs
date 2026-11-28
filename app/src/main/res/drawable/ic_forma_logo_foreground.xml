@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Main white document sheet with folded top-right corner -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M34,26 L61,26 L74,39 L74,78 C74,80.2 72.2,82 70,82 L34,82 C31.8,82 30,80.2 30,78 L30,30 C30,27.8 31.8,26 34,26 Z" />
+
+    <!-- Subtle folded corner flap -->
+    <path
+        android:fillColor="#C7D2FE"
+        android:pathData="M61,26 L74,39 L64,39 C62.3,39 61,37.7 61,36 Z" />
+
+    <!-- Geometric 'F' mark inside the document -->
+    <path
+        android:fillColor="#2B3F8F"
+        android:pathData="M41,44 L61,44 C62.1,44 63,44.9 63,46 C63,47.1 62.1,48 61,48 L45,48 L45,55 L57,55 C58.1,55 59,55.9 59,57 C59,58.1 58.1,59 57,59 L45,59 L45,70 C45,71.1 44.1,72 43,72 C41.9,72 41,71.1 41,70 Z" />
+
+    <!-- Accent dot representing multi-format versatility -->
+    <path
+        android:fillColor="#38B2AC"
+        android:pathData="M61,68 m-3,0 a3,3 0 1,0 6,0 a3,3 0 1,0 -6,0" />
+</vector>
