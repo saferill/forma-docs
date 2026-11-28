@@ -1,0 +1,1494 @@
+// ActivityTestRule instead of ActivityScenario, because ActivityScenario does not actually work.
+// Issue ID may or may not be added later.
+@file:Suppress("DEPRECATION")
+
+package com.formadocs.app.test
+
+import android.app.Activity
+import android.app.Instrumentation
+import android.content.Intent
+import android.content.pm.ActivityInfo
+import android.content.res.Configuration
+import android.net.Uri
+import android.os.SystemClock
+import android.view.View
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import androidx.core.content.FileProvider
+import androidx.test.espresso.Espresso.onView
+import androidx.test.espresso.IdlingRegistry
+import androidx.test.espresso.IdlingResource
+import androidx.test.espresso.UiController
+import androidx.test.espresso.ViewAction
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.action.ViewActions.closeSoftKeyboard
+import androidx.test.espresso.action.ViewActions.replaceText
+import androidx.test.espresso.action.ViewActions.scrollTo
+import androidx.test.espresso.action.ViewActions.typeText
+import androidx.test.espresso.assertion.ViewAssertions.doesNotExist
+import androidx.test.espresso.assertion.ViewAssertions.matches
+import androidx.test.espresso.intent.Intents
+import androidx.test.espresso.intent.VerificationModes.times
+import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
+import androidx.test.espresso.matcher.RootMatchers.isDialog
+import androidx.test.espresso.matcher.RootMatchers.isPlatformPopup
+import androidx.test.espresso.matcher.ViewMatchers.hasSibling
+import androidx.test.espresso.matcher.ViewMatchers.isDisplayed
+import androidx.test.espresso.matcher.ViewMatchers.isEnabled
+import androidx.test.espresso.matcher.ViewMatchers.withClassName
+import androidx.test.espresso.matcher.ViewMatchers.withContentDescription
+import androidx.test.espresso.matcher.ViewMatchers.withId
+import androidx.test.espresso.matcher.ViewMatchers.withParent
+import androidx.test.espresso.matcher.ViewMatchers.withText
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.LargeTest
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.rule.ActivityTestRule
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.formadocs.app.R
+import com.formadocs.app.background.PaginationSetting
+import com.formadocs.app.background.ReviewInvitation
+import com.formadocs.app.nonfree.Features
+import com.formadocs.app.ui.EditActionModeCallback
+import com.formadocs.app.ui.OpenFileIdling
+import com.formadocs.app.ui.activity.DocumentFragment
+import com.formadocs.app.ui.activity.MainActivity
+import com.formadocs.app.ui.widget.DocumentActions
+import com.formadocs.app.ui.widget.PageView
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.math.abs
+import org.hamcrest.Matcher
+import org.hamcrest.Matchers.allOf
+import org.hamcrest.Matchers.containsString
+import org.hamcrest.Matchers.equalTo
+import org.hamcrest.Matchers.not
+import org.junit.After
+import org.junit.AfterClass
+import org.junit.Assert
+import org.junit.Before
+import org.junit.BeforeClass
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@LargeTest
+@RunWith(AndroidJUnit4::class)
+class MainActivityTests {
+
+    private var idlingResource: IdlingResource? = null
+
+    // Launch activity manually to ensure complete restart between tests
+    @get:Rule
+    val mainActivityActivityTestRule = ActivityTestRule(MainActivity::class.java, false, false)
+
+    @Before
+    fun setUp() {
+        val mainActivity = mainActivityActivityTestRule.launchActivity(null)
+
+        val idlingResource = OpenFileIdling.idlingResource
+        this.idlingResource = idlingResource
+        IdlingRegistry.getInstance().register(idlingResource)
+
+        // Close system dialogs which may cover our Activity.
+        // Happens frequently on slow emulators.
+        mainActivity.sendBroadcast(Intent(Intent.ACTION_CLOSE_SYSTEM_DIALOGS))
+
+        // before the wait below, which can fail: tearDown releases unconditionally, and
+        // releasing what was never initialised would throw over that failure and skip the
+        // rest of the cleanup
+        Intents.init()
+
+        // espresso picks its root by window focus and fails where it finds none, so wait for
+        // focus here rather than in the first onView of a test
+        Assert.assertTrue(
+            "the activity never took window focus",
+            waitForWindowFocus(mainActivity, WINDOW_FOCUS_TIMEOUT_MS),
+        )
+    }
+
+    @After
+    fun tearDown() {
+        Intents.release()
+
+        idlingResource?.let { IdlingRegistry.getInstance().unregister(it) }
+
+        // a test that recreated the activity left one behind that the rule does not know
+        // about, and it would still be around when the next test launches its own
+        val resumed = resumedMainActivity()
+        if (resumed != null && resumed !== mainActivityActivityTestRule.activity) {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { resumed.finish() }
+        }
+
+        if (mainActivityActivityTestRule.activity != null) {
+            mainActivityActivityTestRule.finishActivity()
+            InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+        }
+    }
+
+    @Test
+    fun searchNavigationStaysAccessibleAcrossRotation() {
+        val activity = mainActivityActivityTestRule.activity
+        val originalOrientation = activity.requestedOrientation
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+        fun rotateTo(requested: Int, expected: Int) {
+            instrumentation.runOnMainSync { activity.requestedOrientation = requested }
+            Assert.assertTrue(
+                "activity did not rotate",
+                waitFor(10000) { activity.resources.configuration.orientation == expected },
+            )
+            instrumentation.waitForIdleSync()
+        }
+
+        fun awaitMatchCount(expected: String) {
+            Assert.assertTrue(
+                "search did not select match $expected",
+                waitFor(10000) {
+                    try {
+                        onView(withId(R.id.matches)).check(matches(withText(expected)))
+                        true
+                    } catch (e: AssertionError) {
+                        false
+                    }
+                },
+            )
+        }
+
+        try {
+            rotateTo(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT)
+            respondToOpenDocumentWith(requireTestFile("test.odt"))
+            openDocumentThroughPicker()
+            waitForDocumentActions()
+            onView(withContentDescription(R.string.menu_edit)).check(matches(isDisplayed()))
+            onView(withContentDescription(R.string.menu_search)).perform(click())
+            // Type into the existing Editable: replaceText replaces the buffer and drops the
+            // TextWatcher span that the find bar uses to start a search.
+            onView(withId(R.id.edit)).perform(typeText("simple"), closeSoftKeyboard())
+
+            // The fixture has seven occurrences. Actual taps must reach both controls while
+            // floating edit/actions stay hidden, including after rotating an active search.
+            fun checkNavigation() {
+                onView(withId(R.id.document_actions)).check(matches(not(isDisplayed())))
+                awaitMatchCount("1/7")
+                onView(withId(R.id.find_next)).check(matches(isDisplayed())).perform(click())
+                awaitMatchCount("2/7")
+                onView(withId(R.id.find_prev)).check(matches(isDisplayed())).perform(click())
+                awaitMatchCount("1/7")
+            }
+
+            checkNavigation()
+            rotateTo(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE, Configuration.ORIENTATION_LANDSCAPE)
+            checkNavigation()
+            rotateTo(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT, Configuration.ORIENTATION_PORTRAIT)
+            checkNavigation()
+
+            onView(withId(androidx.appcompat.R.id.action_mode_close_button)).perform(click())
+            onView(withId(R.id.find_next)).check(doesNotExist())
+            onView(withContentDescription(R.string.menu_edit)).check(matches(isDisplayed()))
+            waitForDocumentActions()
+        } finally {
+            instrumentation.runOnMainSync { activity.requestedOrientation = originalOrientation }
+        }
+    }
+
+    @Test
+    fun unhandledLinksStayOutsideTheDocumentWebView() {
+        respondToOpenDocumentWith(requireTestFile("test.odt"))
+        openDocumentThroughPicker()
+        waitForDocumentActions()
+
+        val fragment = waitForDocumentFragment(mainActivityActivityTestRule.activity, 10000)!!
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val page = fragment.pageView!!
+            Assert.assertFalse(page.settings.allowFileAccess)
+            Assert.assertFalse(page.settings.allowContentAccess)
+            val link =
+                object : WebResourceRequest {
+                    override fun getUrl() = Uri.parse("odr-no-handler://document")
+
+                    override fun isForMainFrame() = true
+
+                    override fun isRedirect() = false
+
+                    override fun hasGesture() = true
+
+                    override fun getMethod() = "GET"
+
+                    override fun getRequestHeaders() = emptyMap<String, String>()
+                }
+            Assert.assertTrue(page.webViewClient.shouldOverrideUrlLoading(page, link))
+        }
+    }
+
+    @Test
+    fun rendererFailureReturnsToTheLandingScreen() {
+        respondToOpenDocumentWith(requireTestFile("test.odt"))
+        openDocumentThroughPicker()
+        waitForDocumentActions()
+
+        val fragment = waitForDocumentFragment(mainActivityActivityTestRule.activity, 10000)!!
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            val page = fragment.pageView!!
+            val detail =
+                object : RenderProcessGoneDetail() {
+                    override fun didCrash() = true
+
+                    override fun rendererPriorityAtExit() =
+                        android.webkit.WebView.RENDERER_PRIORITY_IMPORTANT
+                }
+            Assert.assertTrue(page.webViewClient.onRenderProcessGone(page, detail))
+            Assert.assertNull(page.parent)
+            Assert.assertFalse(fragment.isAdded)
+        }
+    }
+
+    @Test
+    fun testODT() {
+        respondToOpenDocumentWith(requireTestFile("test.odt"))
+
+        openDocumentThroughPicker()
+
+        // next onView will be blocked until the idling resource is idle, which now covers
+        // the load itself and not just the picker round trip.
+        waitForDocumentActions()
+
+        // nothing unfolded: Edit stands on its own where the core can write the document back
+        onView(withContentDescription(R.string.menu_edit)).check(matches(isDisplayed()))
+
+        // and pressing it edits the document, which is the whole of why it stands on its own:
+        // the listener on the standing button reaches MainActivity and the page turns editable
+        onView(withContentDescription(R.string.menu_edit)).perform(clickThroughLongPress())
+
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = waitForDocumentFragment(activity, 10000)
+        Assert.assertNotNull(documentFragment)
+
+        val pageView = documentFragment!!.pageView
+        Assert.assertNotNull(pageView)
+        assertBecomesEditable("ODT", pageView!!, documentFragment)
+    }
+
+    @Test
+    fun testPDF() {
+        respondToOpenDocumentWith(requireTestFile("dummy.pdf"))
+
+        openDocumentThroughPicker()
+
+        // next onView will be blocked until the idling resource is idle, which now covers
+        // the load itself and not just the picker round trip. the buttons being up is what
+        // says the pdf opened
+        waitForDocumentActions()
+
+        // a pdf is marked up, not edited. no unfolding first: every unfolding row is in the
+        // hierarchy whether the column is open or not, and doesNotExist walks all of it
+        onView(withContentDescription(R.string.menu_edit)).check(doesNotExist())
+
+        // every edition marks up a pdf; what lite does not sell is the tool, and one of them
+        // is free so that the mode is worth opening
+        onView(withContentDescription(R.string.menu_annotate)).perform(clickThroughLongPress())
+
+        // the strip is waited for rather than asserted on the next line: a slow device lays it
+        // out after the click returns, and api 26 read it as missing
+        Assert.assertTrue("the marking strip should come up", awaitEditingTools())
+
+        // the highlighter, which every edition offers and a narrow screen shows without
+        // scrolling the strip
+        onView(withContentDescription(R.string.tool_mark_highlight)).check(matches(isDisplayed()))
+
+        if (!Features.advancedEditing) {
+            // the pen is pro's, and says so rather than arming itself
+            onView(withContentDescription(R.string.tool_mark_draw)).perform(scrollTo(), click())
+
+            awaitViewWithText(R.string.pro_offer_title)
+            onView(withText(R.string.pro_offer_title)).check(matches(isDisplayed()))
+        }
+    }
+
+    /**
+     * A pdf's tool marks a standing selection and stays down. Over nothing it arms, so the next
+     * selection is marked as it is made, and pressing it again puts it away.
+     */
+    @Test
+    fun aMarkingToolMarksASelectionAndArmsWithoutOne() {
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = loadDocument(activity, requireTestFile("dummy.pdf"))
+        val pageView = requireNotNull(documentFragment.pageView)
+
+        enterEditMode(activity, documentFragment)
+
+        Assert.assertTrue(
+            "the page should carry the annotator",
+            waitFor(EDIT_MODE_TIMEOUT_MS) { pageAnswers(pageView, "odr.annotation") },
+        )
+
+        val selected = AtomicReference("")
+        Assert.assertTrue(
+            "the page should have text to select, and answered '${'$'}{selected.get()}'",
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                selected.set(selectPageText(pageView))
+
+                selected.get().isNotEmpty()
+            },
+        )
+
+        // the highlighter, because it is the one tool every edition offers
+        onView(withContentDescription(R.string.tool_mark_highlight)).perform(click())
+
+        Assert.assertTrue(
+            "the selection should be marked",
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(pageView, "odr.annotation.list().length === 1")
+            },
+        )
+        Assert.assertTrue(
+            "and the tool put down again",
+            pageAnswers(pageView, "odr.annotation.getTool() === null"),
+        )
+
+        // nothing is selected now: the same press arms it instead
+        onView(withContentDescription(R.string.tool_mark_highlight)).perform(click())
+
+        Assert.assertTrue(
+            "pressing it over nothing should arm it",
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(pageView, "odr.annotation.getTool() === 'highlight'")
+            },
+        )
+        Assert.assertTrue(
+            "without marking anything",
+            pageAnswers(pageView, "odr.annotation.list().length === 1"),
+        )
+
+        onView(withContentDescription(R.string.tool_mark_highlight)).perform(click())
+
+        Assert.assertTrue(
+            "and pressing it again should put it away",
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(pageView, "odr.annotation.getTool() === null")
+            },
+        )
+    }
+
+    /** Selects everything the page holds, and answers what that turned out to be. */
+    private fun selectPageText(pageView: PageView): String =
+        evaluateJavascript(
+                pageView,
+                "(function(){" +
+                    "var range = document.createRange();" +
+                    "range.selectNodeContents(document.body);" +
+                    "var selection = window.getSelection();" +
+                    "selection.removeAllRanges();" +
+                    "selection.addRange(range);" +
+                    "return selection.toString().trim();" +
+                    "})()",
+            )
+            ?.replace("\"", "")
+            .orEmpty()
+
+    /** A sheet takes cell edits in every edition. */
+    @Test
+    fun aSheetIsEditedInEveryEdition() {
+        respondToOpenDocumentWith(requireTestFile("spreadsheet-test.ods"))
+
+        openDocumentThroughPicker()
+        waitForDocumentActions()
+
+        onView(withContentDescription(R.string.menu_edit)).perform(clickThroughLongPress())
+
+        val activity = mainActivityActivityTestRule.activity
+        val pageView = requireNotNull(waitForDocumentFragment(activity, 10000)?.pageView)
+
+        Assert.assertTrue(
+            "the sheet should turn editable",
+            waitFor(EDIT_MODE_TIMEOUT_MS) { pageAnswers(pageView, "odr.editing.isEnabled()") },
+        )
+        onView(withText(R.string.pro_offer_title)).check(doesNotExist())
+    }
+
+    /**
+     * A sheet's strip fills a cell in every edition, the fill being its free tool. The page reports
+     * the edit through `HtmlConfig.hostMessageHandler`, with no script of the app's in between.
+     */
+    @Test
+    fun aSheetCellTakesAFill() {
+        respondToOpenDocumentWith(requireTestFile("spreadsheet-test.ods"))
+
+        openDocumentThroughPicker()
+        waitForDocumentActions()
+
+        onView(withContentDescription(R.string.menu_edit)).perform(clickThroughLongPress())
+
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = requireNotNull(waitForDocumentFragment(activity, 10000))
+        val pageView = requireNotNull(documentFragment.pageView)
+
+        Assert.assertTrue(
+            "the sheet should turn editable",
+            waitFor(EDIT_MODE_TIMEOUT_MS) { pageAnswers(pageView, "odr.editing.isEnabled()") },
+        )
+        Assert.assertTrue("the formatting strip should come up", awaitEditingTools())
+        Assert.assertTrue(
+            "the first cell should take the pin",
+            pageAnswers(pageView, "odr.sheet.pin({column: 0, row: 0})"),
+        )
+
+        onView(withContentDescription(R.string.tool_fill)).perform(tapWithoutTouch())
+
+        Assert.assertTrue(
+            "the cell should be filled",
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(pageView, "odr.editing.getOperations().indexOf('setCellStyle') >= 0")
+            },
+        )
+        Assert.assertTrue(
+            "and the page should say so to the app",
+            waitFor(EDIT_MODE_TIMEOUT_MS) { documentFragment.hasUnsavedEdits() },
+        )
+        onView(withText(R.string.pro_offer_title)).check(doesNotExist())
+
+        if (!Features.advancedEditing) {
+            // bold is pro's, and says so in a sheet's words
+            onView(withContentDescription(R.string.tool_bold)).perform(scrollTo(), click())
+
+            awaitViewWithText(R.string.pro_offer_sheet)
+            onView(withText(R.string.pro_offer_sheet)).check(matches(isDisplayed()))
+        }
+    }
+
+    /** Shades apply through the real editor; recent colours survive reopening the picker. */
+    @Test
+    fun aSheetFillCanUseAShadeAndClearIt() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        context.getSharedPreferences("editing_colors", 0).edit().clear().commit()
+        respondToOpenDocumentWith(requireTestFile("spreadsheet-test.ods"))
+        openDocumentThroughPicker()
+        waitForDocumentActions()
+        onView(withContentDescription(R.string.menu_edit)).perform(clickThroughLongPress())
+        val fragment =
+            requireNotNull(waitForDocumentFragment(mainActivityActivityTestRule.activity, 10000))
+        val page = requireNotNull(fragment.pageView)
+        Assert.assertTrue(
+            waitFor(EDIT_MODE_TIMEOUT_MS) { pageAnswers(page, "odr.editing.isEnabled()") }
+        )
+        Assert.assertTrue(awaitEditingTools())
+        Assert.assertTrue(pageAnswers(page, "odr.sheet.pin({column: 0, row: 0})"))
+        val openPalette =
+            object : ViewAction {
+                override fun getConstraints(): Matcher<View> = isEnabled()
+
+                override fun getDescription() = "open the colour palette"
+
+                override fun perform(uiController: UiController, view: View) {
+                    view.performLongClick()
+                    uiController.loopMainThreadUntilIdle()
+                }
+            }
+        onView(withContentDescription(R.string.tool_fill)).perform(openPalette)
+        onView(withContentDescription(containsString("#6A1B9A")))
+            .inRoot(isDialog())
+            .perform(scrollTo(), tapWithoutTouch())
+        Assert.assertTrue(
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(page, "odr.editing.getOperations().indexOf('#6a1b9a') >= 0")
+            }
+        )
+        onView(withContentDescription(R.string.tool_fill)).perform(openPalette)
+        onView(withText(R.string.color_recent)).inRoot(isDialog()).check(matches(isDisplayed()))
+        onView(
+                allOf(
+                    withContentDescription("#6A1B9A"),
+                    withParent(hasSibling(withText(R.string.color_recent))),
+                )
+            )
+            .inRoot(isDialog())
+            .check(matches(isDisplayed()))
+        onView(withContentDescription(containsString("#000000")))
+            .inRoot(isDialog())
+            .perform(scrollTo(), tapWithoutTouch())
+        Assert.assertTrue(
+            "the black swatch did not apply pure black",
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(page, "odr.editing.getOperations().indexOf('#000000') >= 0")
+            },
+        )
+        onView(withContentDescription(R.string.tool_fill)).perform(openPalette)
+        onView(withText(R.string.color_no_fill)).inRoot(isDialog()).perform(tapWithoutTouch())
+        val cleared =
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(page, "odr.editing.getOperations().indexOf('\"fill\":null') >= 0")
+            }
+        Assert.assertTrue(
+            "Fill was not cleared: " + evaluateJavascript(page, "odr.editing.getOperations()"),
+            cleared,
+        )
+
+        if (Features.advancedEditing) {
+            onView(withContentDescription(R.string.tool_text_color))
+                .perform(scrollTo(), tapWithoutTouch())
+            onView(withContentDescription(containsString("#EF6C00")))
+                .inRoot(isDialog())
+                .perform(scrollTo(), tapWithoutTouch())
+            Assert.assertTrue(
+                waitFor(EDIT_MODE_TIMEOUT_MS) {
+                    pageAnswers(
+                        page,
+                        "odr.editing.getOperations().indexOf('\"color\":\"#ef6c00\"') >= 0",
+                    )
+                }
+            )
+        }
+    }
+
+    /** Opening a native colour dialog must retain the WebView's text selection. */
+    @Test
+    fun textSelectionTakesANewColorShade() {
+        org.junit.Assume.assumeTrue(Features.advancedEditing)
+        respondToOpenDocumentWith(requireTestFile("test.odt"))
+        openDocumentThroughPicker()
+        waitForDocumentActions()
+        onView(withContentDescription(R.string.menu_edit)).perform(clickThroughLongPress())
+        val fragment =
+            requireNotNull(waitForDocumentFragment(mainActivityActivityTestRule.activity, 10000))
+        val page = requireNotNull(fragment.pageView)
+        Assert.assertTrue(
+            waitFor(EDIT_MODE_TIMEOUT_MS) { pageAnswers(page, "odr.editing.isEnabled()") }
+        )
+        Assert.assertTrue(awaitEditingTools())
+        evaluateJavascript(
+            page,
+            """
+            (function() {
+                var paragraph = document.querySelector('x-p');
+                var range = document.createRange();
+                range.selectNodeContents(paragraph);
+                var selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+            })()
+            """
+                .trimIndent(),
+        )
+        onView(withContentDescription(R.string.tool_text_color))
+            .perform(scrollTo(), tapWithoutTouch())
+        onView(withContentDescription(containsString("#CE93D8")))
+            .inRoot(isDialog())
+            .perform(scrollTo(), tapWithoutTouch())
+        Assert.assertTrue(
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(page, "odr.editing.getOperations().indexOf('#ce93d8') >= 0")
+            }
+        )
+    }
+
+    /** The palette reads authored colours, without leaking search UI or dark-mode replacements. */
+    @Test
+    fun documentPaletteUsesOriginalColors() {
+        respondToOpenDocumentWith(requireTestFile("spreadsheet-test.ods"))
+        openDocumentThroughPicker()
+        waitForDocumentActions()
+        val fragment =
+            requireNotNull(waitForDocumentFragment(mainActivityActivityTestRule.activity, 10000))
+        val page = requireNotNull(fragment.pageView)
+        // The action buttons appear before the WebView has finished loading the sheet.
+        Assert.assertTrue(
+            "the sheet DOM did not finish loading",
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(
+                    page,
+                    "document.readyState === 'complete' && document.body && document.head",
+                )
+            },
+        )
+        val fixtureResult =
+            evaluateJavascript(
+                page,
+                """
+                (function() {
+                    var span = document.createElement('span');
+                    span.textContent = 'palette fixture';
+                    span.style.color = '#123456';
+                    span.className = 'palette-fixture cpal';
+                    document.body.appendChild(span);
+                    var style = document.createElement('style');
+                    style.textContent = '.palette-fixture {color:#abcdef!important}' +
+                        '.cpal.cpal.cpal {background-color:#246813}';
+                    document.head.appendChild(style);
+                    return true;
+                })()
+                """
+                    .trimIndent(),
+            )
+        Assert.assertEquals("the palette fixture was not inserted", "true", fixtureResult)
+        val result = AtomicReference<List<Int>>()
+        val latch = CountDownLatch(1)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            page.requestDocumentColors {
+                result.set(it)
+                latch.countDown()
+            }
+        }
+        Assert.assertTrue(latch.await(JS_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+        Assert.assertTrue(result.get().contains(android.graphics.Color.parseColor("#123456")))
+        Assert.assertTrue(result.get().contains(android.graphics.Color.parseColor("#246813")))
+        Assert.assertFalse(result.get().contains(android.graphics.Color.parseColor("#abcdef")))
+    }
+
+    /** The rows and columns tool inserts a row over the pin in pro, and offers pro in lite. */
+    @Test
+    fun aSheetRowIsInsertedFromTheStrip() {
+        respondToOpenDocumentWith(requireTestFile("spreadsheet-test.ods"))
+
+        openDocumentThroughPicker()
+        waitForDocumentActions()
+
+        onView(withContentDescription(R.string.menu_edit)).perform(clickThroughLongPress())
+
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = requireNotNull(waitForDocumentFragment(activity, 10000))
+        val pageView = requireNotNull(documentFragment.pageView)
+
+        Assert.assertTrue(
+            "the sheet should turn editable",
+            waitFor(EDIT_MODE_TIMEOUT_MS) { pageAnswers(pageView, "odr.editing.isEnabled()") },
+        )
+        Assert.assertTrue("the formatting strip should come up", awaitEditingTools())
+        Assert.assertTrue(
+            "the first cell should take the pin",
+            pageAnswers(pageView, "odr.sheet.pin({column: 0, row: 0})"),
+        )
+
+        onView(withContentDescription(R.string.tool_rows_columns)).perform(scrollTo(), click())
+
+        if (!Features.advancedEditing) {
+            awaitViewWithText(R.string.pro_offer_sheet)
+            onView(withText(R.string.pro_offer_sheet)).check(matches(isDisplayed()))
+
+            return
+        }
+
+        onView(withContentDescription(R.string.tool_insert_rows_above))
+            .inRoot(isPlatformPopup())
+            .perform(click())
+
+        Assert.assertTrue(
+            "a row should be inserted",
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                pageAnswers(pageView, "odr.editing.getOperations().indexOf('insertRows') >= 0")
+            },
+        )
+        Assert.assertTrue(
+            "and the page should say so to the app",
+            waitFor(EDIT_MODE_TIMEOUT_MS) { documentFragment.hasUnsavedEdits() },
+        )
+    }
+
+    /** Lite edits a text document inside one paragraph, and the page itself holds it to that. */
+    @Test
+    fun theEditionDecidesHowFarAnEditReaches() {
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = loadDocument(activity, requireTestFile("test.odt"))
+        val pageView = requireNotNull(documentFragment.pageView)
+
+        val expected = if (Features.advancedEditing) "document" else "paragraph"
+
+        Assert.assertTrue(
+            "the page should state the scope $expected",
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                evaluateJavascript(pageView, "window.odr && odr.editing.scope()")
+                    ?.replace("\"", "") == expected
+            },
+        )
+    }
+
+    @Test
+    fun testPasswordProtectedODT() {
+        val testFile = requireTestFile("password-test.odt")
+
+        respondToOpenDocumentWith(testFile)
+
+        openDocumentThroughPicker()
+
+        // The dialog is put up by DocumentFragment.onEncrypted, and the idling resource
+        // stays busy until it is on screen - so this does not have to poll for it.
+        onView(withText("This document is password-protected")).check(matches(isDisplayed()))
+
+        // replaceText rather than typeText: typing raises the keyboard, which lifts the dialog
+        // 519px up the screen, and closing it again drops the dialog back while the click is
+        // already being injected - the tap lands outside, which cancels the dialog
+        onView(withClassName(equalTo("android.widget.EditText")))
+            .perform(replaceText("wrongpassword"))
+
+        onView(withId(android.R.id.button1)).perform(click())
+
+        // Should show password dialog again for wrong password
+        onView(withText("This document is password-protected")).check(matches(isDisplayed()))
+
+        onView(withClassName(equalTo("android.widget.EditText"))).perform(replaceText("passwort"))
+
+        onView(withId(android.R.id.button1)).perform(click())
+
+        // Check if the document buttons become available (indicating successful load)
+        waitForDocumentActions()
+    }
+
+    /** No password opens an encrypted `.doc`, so the bar says why it asks for none. */
+    @Test
+    fun testUndecryptableDocOffersAnotherApp() {
+        val activity = mainActivityActivityTestRule.activity
+
+        val testFileUri = uriOf(requireTestFile("encrypted.doc"))
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { activity.loadUri(testFileUri) }
+
+        awaitViewWithText(R.string.toast_error_cannot_decrypt)
+
+        onView(withText(R.string.toast_error_cannot_decrypt)).check(matches(isDisplayed()))
+    }
+
+    @Test
+    fun testCorruptODTOffersContact() {
+        val activity = mainActivityActivityTestRule.activity
+
+        // the core claims the format and fails on the file, which is final. not loadDocument(),
+        // which waits for a fragment this path takes back down
+        val testFileUri = uriOf(requireTestFile("corrupt.odt"))
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { activity.loadUri(testFileUri) }
+
+        awaitViewWithText(R.string.dialog_broken_file)
+
+        onView(withText(R.string.dialog_broken_file)).check(matches(isDisplayed()))
+        onView(withText(R.string.action_contact)).check(matches(isDisplayed()))
+    }
+
+    /** A page the server answers with an error is not a document, whatever the load reported. */
+    @Test
+    fun aPageTheServerCannotServeOffersContact() {
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = loadDocument(activity, requireTestFile("test.odt"))
+
+        val partUri = documentFragment.lastDocument?.partUris?.firstOrNull()
+        Assert.assertNotNull("no page was published", partUri)
+
+        val pageView = documentFragment.pageView
+        Assert.assertNotNull(pageView)
+
+        // a path the server has nothing under, which errors the same way a page it cannot render
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            pageView!!.loadUrl("$partUri.missing")
+        }
+
+        // the webview reports the error long after loadUrl returns, and nothing idles on it
+        Assert.assertTrue(
+            "the page that failed was not given up on",
+            waitFor(10000) { documentFragment.lastDocument == null },
+        )
+
+        // the dialog is a step after the document was given up on, so the wait above is not it
+        awaitViewWithText(R.string.dialog_broken_file)
+
+        onView(withText(R.string.dialog_broken_file)).check(matches(isDisplayed()))
+        onView(withText(R.string.action_contact)).check(matches(isDisplayed()))
+    }
+
+    /** A link that fails is not the document failing, and must not be reported as one. */
+    @Test
+    fun aLinkThatFailsLeavesTheDocumentOpen() {
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = loadDocument(activity, requireTestFile("test.odt"))
+
+        val pageView = documentFragment.pageView
+        Assert.assertNotNull(pageView)
+
+        // what the webview is left to try when shouldOverrideUrlLoading finds no app for a link
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            pageView!!.loadUrl("nosuchscheme://example")
+        }
+
+        // a plain wait: this asserts something does not happen, after a webview round trip
+        // that nothing idles on
+        SystemClock.sleep(3000)
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+        Assert.assertNotNull("the document was given up on", documentFragment.lastDocument)
+        onView(withText(R.string.dialog_broken_file)).check(doesNotExist())
+    }
+
+    @Test
+    fun testODTEditMode() {
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = loadDocument(activity, requireTestFile("test.odt"))
+        enterEditMode(activity, documentFragment)
+
+        val pageView = documentFragment.pageView
+        Assert.assertNotNull(pageView)
+        assertBecomesEditable("ODT", pageView!!, documentFragment)
+    }
+
+    @Test
+    fun testDOCXEditMode() {
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = loadDocument(activity, requireTestFile("style-various-1.docx"))
+        enterEditMode(activity, documentFragment)
+
+        val pageView = documentFragment.pageView
+        Assert.assertNotNull(pageView)
+
+        assertBecomesEditable("DOCX", pageView!!, documentFragment)
+    }
+
+    /** A full save needs no diff from the page, and must not ask for one and then save twice. */
+    @Test
+    fun testSaveOpensOneCreateDocumentPicker() {
+        val activity = mainActivityActivityTestRule.activity
+        val document = loadDocument(activity, requireTestFile("test.odt"))
+        val original = document.lastDocument
+
+        // cancelled: how many pickers were opened is the whole question, not what came back
+        Intents.intending(hasAction(Intent.ACTION_CREATE_DOCUMENT))
+            .respondWith(
+                Instrumentation.ActivityResult(
+                    Activity.RESULT_CANCELED,
+                    Intent().setData(uriOf(requireTestFile("test.odt"))),
+                )
+            )
+
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            activity.onDocumentAction(DocumentActions.ACTION_SAVE)
+        }
+
+        // a plain wait: this asserts something does not happen, after a web view round trip
+        // that nothing idles on
+        SystemClock.sleep(3000)
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+        Intents.intended(hasAction(Intent.ACTION_CREATE_DOCUMENT), times(1))
+        Assert.assertSame(
+            "a cancelled picker must not save or reload",
+            original,
+            document.lastDocument,
+        )
+    }
+
+    /**
+     * The margin switch renders the open document a second time: the margin is odrcore's, decided
+     * while translating, so flipping the setting alone would leave the page as it was.
+     */
+    @Test
+    fun theMarginSwitchRendersTheDocumentAgain() {
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = loadDocument(activity, requireTestFile("test.odt"))
+
+        val before = documentFragment.lastDocument
+        Assert.assertNotNull(before)
+
+        val margins = PaginationSetting.isEnabled(activity)
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                activity.onDocumentAction(DocumentActions.ACTION_PAGE_MARGINS)
+            }
+
+            Assert.assertEquals(
+                "the setting did not flip",
+                !margins,
+                PaginationSetting.isEnabled(activity),
+            )
+            Assert.assertTrue(
+                "the document was never rendered again",
+                waitFor(RELOAD_TIMEOUT_MS) { documentFragment.lastDocument !== before },
+            )
+        } finally {
+            // it outlives the test otherwise: it is a preference, not activity state
+            PaginationSetting.setEnabled(activity, margins)
+        }
+    }
+
+    /**
+     * The margin switch reloads through the same success callback as a fresh open, and must not
+     * count towards the review ask.
+     */
+    @Test
+    fun aReloadDoesNotCountTowardsTheReviewAsk() {
+        val activity = mainActivityActivityTestRule.activity
+        val opensBefore = ReviewInvitation.documentOpens(activity)
+
+        val documentFragment = loadDocument(activity, requireTestFile("test.odt"))
+
+        // polled: the counter is written after the result the load waits on
+        Assert.assertTrue(
+            "the open itself did not count",
+            waitFor(RELOAD_TIMEOUT_MS) {
+                ReviewInvitation.documentOpens(activity) == opensBefore + 1
+            },
+        )
+
+        val before = documentFragment.lastDocument
+        val margins = PaginationSetting.isEnabled(activity)
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                activity.onDocumentAction(DocumentActions.ACTION_PAGE_MARGINS)
+            }
+
+            Assert.assertTrue(
+                "the document was never rendered again",
+                waitFor(RELOAD_TIMEOUT_MS) { documentFragment.lastDocument !== before },
+            )
+        } finally {
+            PaginationSetting.setEnabled(activity, margins)
+        }
+
+        // let the reload's success callback run to its end before reading the counter
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+        Assert.assertEquals(
+            "the reload counted as a document open",
+            opensBefore + 1,
+            ReviewInvitation.documentOpens(activity),
+        )
+    }
+
+    /**
+     * The button is only there where tapping it changes something: odrcore lays a text document out
+     * with the margins or without them, and every other view the same either way. Launches
+     * nothing - it is the rule the button is gated on, and the core answers it.
+     */
+    @Test
+    fun theMarginSwitchIsOnlyOfferedForTextDocuments() {
+        Assert.assertTrue(
+            "a text document is what the margins are for",
+            PaginationSetting.affects("application/vnd.oasis.opendocument.text"),
+        )
+
+        for (mimeType in
+            listOf(
+                "application/pdf",
+                "image/png",
+                "application/vnd.oasis.opendocument.spreadsheet",
+                "application/vnd.oasis.opendocument.presentation",
+                "text/plain",
+            )) {
+            Assert.assertFalse(
+                "$mimeType would have been rendered again to look exactly the same",
+                PaginationSetting.affects(mimeType),
+            )
+        }
+
+        Assert.assertFalse("nothing is not a text document", PaginationSetting.affects(null))
+    }
+
+    /**
+     * The margins render the document again, and a reader halfway down it should still be halfway
+     * down it afterwards - the reload used to hand back the top of the page.
+     *
+     * A fraction on both sides, the margins being exactly what changes the height. Polled rather
+     * than asserted straight after the reload, the way the edit mode tests poll.
+     */
+    @Test
+    fun theMarginSwitchKeepsTheReadingPosition() {
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = loadDocument(activity, requireTestFile("style-various-1.docx"))
+        val pageView = checkNotNull(documentFragment.pageView) { "no page view" }
+
+        Assert.assertTrue(
+            "the document never became long enough to scroll. dom=${describeDom(pageView)}",
+            waitFor(EDIT_MODE_TIMEOUT_MS) { scrollableHeight(pageView) > 0 },
+        )
+
+        // a long way down, but not the end: the last screenful is one position however far the page
+        // is scrolled past it, so it would pass with nothing restored at all
+        // the webview can lay the page out again after the first height and drop the scroll, so it
+        // scrolls until the position holds
+        var before = 0f
+        val scrolled =
+            waitFor(EDIT_MODE_TIMEOUT_MS) {
+                before = scrollToFraction(pageView, READING_POSITION)
+                SystemClock.sleep(SCROLL_SETTLE_MS)
+                before > READING_POSITION / 2 && scrollFraction(pageView) == before
+            }
+        Assert.assertTrue("the page did not scroll - it read back at $before", scrolled)
+
+        val document = documentFragment.lastDocument
+        val margins = PaginationSetting.isEnabled(activity)
+        try {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                activity.onDocumentAction(DocumentActions.ACTION_PAGE_MARGINS)
+            }
+
+            Assert.assertTrue(
+                "the document was never rendered again",
+                waitFor(RELOAD_TIMEOUT_MS) { documentFragment.lastDocument !== document },
+            )
+
+            var restored = 0f
+            Assert.assertTrue(
+                "the reader was put back at ${restored} of the page, not around $before",
+                waitFor(EDIT_MODE_TIMEOUT_MS) {
+                    restored = scrollFraction(pageView)
+                    abs(restored - before) < POSITION_TOLERANCE
+                },
+            )
+        } finally {
+            // it outlives the test otherwise: it is a preference, not activity state
+            PaginationSetting.setEnabled(activity, margins)
+        }
+    }
+
+    @Test
+    fun testDocumentSurvivesRecreation() {
+        val activity = mainActivityActivityTestRule.activity
+        val documentFragment = loadDocument(activity, requireTestFile("test.odt"))
+        val before = documentFragment.lastDocument
+        Assert.assertNotNull(before)
+
+        // not rotation, which MainActivity handles itself: recreate() is what a locale or font
+        // scale change does, and that is the path the ViewModel and saved state must survive
+        val recreated = recreate(activity)
+        Assert.assertNotNull("activity gone after recreation", recreated)
+        Assert.assertNotSame("activity was not recreated", activity, recreated)
+
+        val afterRecreation = waitForDocumentFragment(recreated!!, 10000)
+        Assert.assertNotNull("fragment gone after recreation", afterRecreation)
+        Assert.assertNotSame("fragment was not recreated", documentFragment, afterRecreation)
+        Assert.assertTrue(
+            "document state lost across recreation",
+            waitForLastResult(afterRecreation!!, 10000),
+        )
+        Assert.assertEquals(
+            "document was reloaded instead of restored",
+            before!!.request.uri,
+            afterRecreation.lastDocument?.request?.uri,
+        )
+    }
+
+    private fun respondToOpenDocumentWith(testFile: File) {
+        Intents.intending(hasAction(Intent.ACTION_OPEN_DOCUMENT))
+            .respondWith(
+                Instrumentation.ActivityResult(
+                    Activity.RESULT_OK,
+                    Intent()
+                        .setData(uriOf(testFile))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                )
+            )
+    }
+
+    // the landing screen is the only thing offering to open a document now that the toolbar
+    // action is gone. the fab is the entry point that is there whatever the list holds - the
+    // empty state has one of its own, but only while it is up, so matching either would be
+    // ambiguous rather than tolerant.
+    //
+    // closeSoftKeyboard first, and it is not decoration: the fab sits in the lower half of the
+    // screen, where a keyboard left over from an earlier test covers it. the ime window is
+    // above ours, so the tap lands on it, espresso reports the click as performed, and nothing
+    // happens - see the note on waitForDocumentActions.
+    private fun openDocumentThroughPicker() {
+        onView(withId(R.id.landing_open_fab)).perform(closeSoftKeyboard(), click())
+    }
+
+    // the buttons of the open document are up once it has loaded, so this blocks on the idling
+    // resource and then says whether anything came of the load. only the button that unfolds the
+    // rest is checked: what is inside it differs per format, a pdf cannot be edited.
+    //
+    // a click that never reached the app fails here rather than where it happened: nothing was
+    // ever queued, so the idling resource stays idle, this does not wait, and the landing screen
+    // is still what is on screen.
+    private fun waitForDocumentActions() {
+        onView(withId(R.id.document_actions_more)).check(matches(isDisplayed()))
+    }
+
+    private fun recreate(activity: MainActivity): MainActivity? {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { activity.recreate() }
+
+        val startMs = SystemClock.elapsedRealtime()
+        do {
+            val current = resumedMainActivity()
+            if (current != null && current !== activity) {
+                InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+                return current
+            }
+            SystemClock.sleep(100)
+        } while (SystemClock.elapsedRealtime() - startMs < 10000)
+
+        return null
+    }
+
+    private fun resumedMainActivity(): MainActivity? {
+        val current = AtomicReference<MainActivity>()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            for (candidate in
+                ActivityLifecycleMonitorRegistry.getInstance()
+                    .getActivitiesInStage(Stage.RESUMED)) {
+                if (candidate is MainActivity) {
+                    current.set(candidate)
+                }
+            }
+        }
+        return current.get()
+    }
+
+    private fun loadDocument(activity: MainActivity, testFile: File): DocumentFragment {
+        val testFileUri = uriOf(testFile)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync { activity.loadUri(testFileUri) }
+
+        val fragment = waitForDocumentFragment(activity, 10000)
+        Assert.assertNotNull(fragment)
+        Assert.assertTrue(
+            "Timed out waiting for document to load",
+            waitForLastResult(fragment!!, 10000),
+        )
+        return fragment
+    }
+
+    private fun waitFor(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val startMs = SystemClock.elapsedRealtime()
+        do {
+            if (condition()) {
+                return true
+            }
+            SystemClock.sleep(100)
+        } while (SystemClock.elapsedRealtime() - startMs < timeoutMs)
+        return false
+    }
+
+    private fun waitForWindowFocus(activity: Activity, timeoutMs: Long): Boolean =
+        waitFor(timeoutMs) {
+            val focused = AtomicReference(false)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                focused.set(activity.window.decorView.hasWindowFocus())
+            }
+            focused.get()
+        }
+
+    /**
+     * Espresso matches once, and the broken-file dialog goes up after the idling resource is idle,
+     * so it has to be polled for. A timeout falls through to the caller's assertion, which reports
+     * better than a deadline.
+     */
+    private fun awaitViewWithText(textId: Int, timeoutMs: Long = DIALOG_TIMEOUT_MS) {
+        waitFor(timeoutMs) {
+            try {
+                onView(withText(textId)).check(matches(isDisplayed()))
+                true
+            } catch (e: RuntimeException) {
+                // no matching view yet, or no root focused yet - both mean "not up"
+                false
+            } catch (e: AssertionError) {
+                false
+            }
+        }
+    }
+
+    private fun waitForDocumentFragment(
+        activity: MainActivity,
+        timeoutMs: Long,
+    ): DocumentFragment? {
+        val startMs = SystemClock.elapsedRealtime()
+        do {
+            val fragment =
+                activity.supportFragmentManager.findFragmentByTag("document_fragment")
+                    as DocumentFragment?
+            if (fragment != null) {
+                return fragment
+            }
+            SystemClock.sleep(100)
+        } while (SystemClock.elapsedRealtime() - startMs < timeoutMs)
+        return null
+    }
+
+    private fun waitForLastResult(fragment: DocumentFragment, timeoutMs: Long): Boolean {
+        val startMs = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - startMs < timeoutMs) {
+            if (fragment.hasLastResult()) {
+                return true
+            }
+            SystemClock.sleep(100)
+        }
+        return false
+    }
+
+    /** Whether the strip of editing tools reaches the screen, which a slow device delays. */
+    private fun awaitEditingTools(): Boolean =
+        waitFor(EDIT_MODE_TIMEOUT_MS) {
+            // the activity is looked up first: resumedMainActivity syncs with the main thread
+            // itself, and nesting that inside another sync throws
+            val activity = resumedMainActivity()
+            val shown = AtomicReference(false)
+            if (activity != null) {
+                InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                    shown.set(
+                        activity.findViewById<View>(R.id.editing_tools)?.visibility == View.VISIBLE
+                    )
+                }
+            }
+            shown.get()
+        }
+
+    /**
+     * A click that taps again when a slow emulator stretches it into a long press, which api 26
+     * does. On a [DocumentActions] button that long press only raises the tooltip, so nothing is
+     * undone before the second tap.
+     */
+    private fun clickThroughLongPress(): ViewAction =
+        click(
+            object : ViewAction {
+                override fun getConstraints(): Matcher<View> = isEnabled()
+
+                override fun getDescription() = "leave the tooltip of a long press"
+
+                override fun perform(uiController: UiController, view: View) = Unit
+            }
+        )
+
+    /**
+     * Runs a tool's tap without a touch. A slow emulator stretches a touch into a long press, and
+     * the long press of a colour tool opens its palette instead.
+     */
+    private fun tapWithoutTouch(): ViewAction =
+        object : ViewAction {
+            override fun getConstraints(): Matcher<View> = isEnabled()
+
+            override fun getDescription() = "run the tap of the tool"
+
+            override fun perform(uiController: UiController, view: View) {
+                view.performClick()
+                uiController.loopMainThreadUntilIdle()
+            }
+        }
+
+    private fun enterEditMode(activity: MainActivity, documentFragment: DocumentFragment) {
+        val started = AtomicReference(false)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            started.set(
+                activity.startSupportActionMode(
+                    EditActionModeCallback(activity, documentFragment)
+                ) != null
+            )
+        }
+        Assert.assertTrue("Failed to enter edit mode", started.get())
+    }
+
+    /**
+     * Fails with what the page and the file on disk actually contained, since the interesting half
+     * of an edit mode failure is which end of the round trip went missing.
+     */
+    private fun assertBecomesEditable(
+        label: String,
+        pageView: PageView,
+        fragment: DocumentFragment,
+    ) {
+        if (waitForEditableState(pageView, true, EDIT_MODE_TIMEOUT_MS)) {
+            return
+        }
+
+        Assert.fail(
+            "$label should become editable after entering edit mode." +
+                " dom=${describeDom(pageView)} document=${describeLoadedDocument(fragment)}"
+        )
+    }
+
+    /** What there is to scroll, which is nothing at all until the page has laid out. */
+    private fun scrollableHeight(pageView: PageView): Int {
+        val height = AtomicInteger(0)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            height.set(pageView.verticalScrollableHeight)
+        }
+        return height.get()
+    }
+
+    private fun scrollFraction(pageView: PageView): Float {
+        val fraction = AtomicReference(0f)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            fraction.set(pageView.verticalScrollFraction)
+        }
+        return fraction.get()
+    }
+
+    /** Scrolls there and answers where it actually landed. */
+    private fun scrollToFraction(pageView: PageView, fraction: Float): Float {
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            pageView.scrollTo(
+                pageView.scrollX,
+                (pageView.verticalScrollableHeight * fraction).toInt(),
+            )
+        }
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync()
+
+        return scrollFraction(pageView)
+    }
+
+    private fun describeDom(pageView: PageView): String =
+        evaluateJavascript(
+            pageView,
+            "(function(){var b = document.body;var html = b ? b.innerHTML : '';" +
+                "return 'url=' + document.location.href + ' ready=' + document.readyState +" +
+                " ' bodyLength=' + html.length + ' bodyEditable=' + !!(b && b.isContentEditable) +" +
+                " ' editableNodes=' + document.querySelectorAll('[contenteditable]').length +" +
+                " ' odr=' + (typeof odr);})()",
+        ) ?: "webview did not answer in ${JS_ANSWER_TIMEOUT_MS}ms"
+
+    /**
+     * What the loader published, fetched over http the way the webview fetches it: a document the
+     * test process cannot fetch either was never served, and one it can fetch was the webview's to
+     * lose.
+     */
+    private fun describeLoadedDocument(fragment: DocumentFragment): String {
+        val document = fragment.lastDocument ?: return "no result"
+        val url = document.partUris.firstOrNull() ?: return "no part uri"
+
+        return try {
+            val connection = URL(url.toString()).openConnection() as HttpURLConnection
+            connection.connectTimeout = 5000
+            connection.readTimeout = 5000
+
+            try {
+                val html = connection.inputStream.bufferedReader().use { it.readText() }
+                "$url http=${connection.responseCode} length=${html.length}" +
+                    " contenteditable=${html.contains("contenteditable")}" +
+                    " editable=${document.request.editable}"
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: IOException) {
+            "$url unreachable: $e"
+        }
+    }
+
+    private fun waitForEditableState(
+        pageView: PageView,
+        expected: Boolean,
+        timeoutMs: Long,
+    ): Boolean {
+        val startMs = SystemClock.elapsedRealtime()
+        while (SystemClock.elapsedRealtime() - startMs < timeoutMs) {
+            if (expected == isEditableDom(pageView)) {
+                return true
+            }
+            SystemClock.sleep(250)
+        }
+        return false
+    }
+
+    private fun isEditableDom(pageView: PageView): Boolean {
+        val result =
+            evaluateJavascript(
+                pageView,
+                "(function(){var bodyEditable = document.body &&" +
+                    " document.body.isContentEditable;var editableNode =" +
+                    " document.querySelector('[contenteditable=\"true\"]," +
+                    " [contenteditable=\"plaintext-only\"]');return !!(bodyEditable ||" +
+                    " editableNode);})()",
+            ) ?: return false
+
+        return "true".equals(result.replace("\"", ""), ignoreCase = true)
+    }
+
+    /**
+     * Null when the webview did not answer in time, which is not itself a failure: the caller's
+     * poll owns the deadline and asks again.
+     */
+    private fun evaluateJavascript(pageView: PageView, script: String): String? {
+        val result = AtomicReference<String>()
+        val latch = CountDownLatch(1)
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            pageView.evaluateJavascript(script) { value ->
+                result.set(value)
+                latch.countDown()
+            }
+        }
+        if (!latch.await(JS_ANSWER_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+            return null
+        }
+        return result.get()
+    }
+
+    /** Whether [expression] is true in the page; false too where the page did not answer. */
+    private fun pageAnswers(pageView: PageView, expression: String): Boolean =
+        evaluateJavascript(pageView, "!!(window.odr && $expression)")?.replace("\"", "") == "true"
+
+    private fun requireTestFile(name: String): File =
+        checkNotNull(testFiles[name]) { "test file was not extracted: $name" }
+
+    private fun uriOf(file: File): Uri {
+        val appCtx = InstrumentationRegistry.getInstrumentation().targetContext
+
+        return FileProvider.getUriForFile(appCtx, appCtx.packageName + ".provider", file)
+    }
+
+    companion object {
+        // a cold CI emulator needs more than the 10s this used to wait. more than 30s does not
+        // help: what still failed at 60s was the core server failing to bind its port
+        private const val EDIT_MODE_TIMEOUT_MS = 30000L
+
+        // one round trip to the webview, not the state the test waits for: the poll owns that
+        private const val JS_ANSWER_TIMEOUT_MS = 10000L
+
+        private const val WINDOW_FOCUS_TIMEOUT_MS = 10000L
+
+        // a document already in the cache, translated a second time
+        private const val RELOAD_TIMEOUT_MS = 10000L
+
+        /** Well down the document, and well clear of the last screenful - see the test. */
+        private const val READING_POSITION = 0.5f
+
+        // how long a scroll has to hold before the test counts it as the reading position
+        private const val SCROLL_SETTLE_MS = 500L
+
+        /**
+         * The page is laid out again, so the same place in the text is near, not at, the offset.
+         */
+        private const val POSITION_TOLERANCE = 0.15f
+
+        private const val DIALOG_TIMEOUT_MS = 10000L
+
+        private val testFiles = mutableMapOf<String, File>()
+
+        // @JvmStatic because junit requires @BeforeClass / @AfterClass to be static
+        @JvmStatic
+        @BeforeClass
+        fun extractTestFiles() {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+            val testDocumentsDir = File(instrumentation.targetContext.cacheDir, "test-documents")
+
+            testDocumentsDir.mkdirs()
+            Assert.assertTrue(testDocumentsDir.exists())
+
+            val testAssetManager = instrumentation.context.assets
+
+            for (filename in
+                arrayOf(
+                    "test.odt",
+                    "dummy.pdf",
+                    "password-test.odt",
+                    "style-various-1.docx",
+                    "corrupt.odt",
+                    "encrypted.doc",
+                    "spreadsheet-test.ods",
+                )) {
+                val targetFile = File(testDocumentsDir, filename)
+                copy(testAssetManager.open(filename), targetFile)
+                testFiles[filename] = targetFile
+            }
+        }
+
+        @JvmStatic
+        @AfterClass
+        fun cleanupTestFiles() {
+            for (file in testFiles.values) {
+                file.delete()
+            }
+        }
+
+        private fun copy(source: InputStream, target: File) {
+            source.use { input -> FileOutputStream(target).use { output -> input.copyTo(output) } }
+        }
+    }
+}
