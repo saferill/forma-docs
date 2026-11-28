@@ -1,6 +1,9 @@
 <div align="center">
 
-# Forma Docs
+<h1>
+  <img src="docs/forma-docs-icon.svg" width="52" height="52" align="absmiddle" alt="Forma Docs Icon"/>
+  <span>&nbsp;Forma Docs</span>
+</h1>
 
 **A modern, offline-first, open-source Android document reader & editor.**
 

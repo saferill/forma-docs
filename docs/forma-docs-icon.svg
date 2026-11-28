@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="128" height="128">
+  <!-- Deep Indigo rounded square background -->
+  <rect x="4" y="4" width="100" height="100" rx="24" fill="#2B3F8F"/>
+  <!-- Main white document sheet with folded top-right corner -->
+  <path fill="#FFFFFF" d="M34,26 L61,26 L74,39 L74,78 C74,80.2 72.2,82 70,82 L34,82 C31.8,82 30,80.2 30,78 L30,30 C30,27.8 31.8,26 34,26 Z"/>
+  <!-- Folded corner flap -->
+  <path fill="#C7D2FE" d="M61,26 L74,39 L64,39 C62.3,39 61,37.7 61,36 Z"/>
+  <!-- Geometric 'F' mark -->
+  <path fill="#2B3F8F" d="M41,44 L61,44 C62.1,44 63,44.9 63,46 C63,47.1 62.1,48 61,48 L45,48 L45,55 L57,55 C58.1,55 59,55.9 59,57 C59,58.1 58.1,59 57,59 L45,59 L45,70 C45,71.1 44.1,72 43,72 C41.9,72 41,71.1 41,70 Z"/>
+  <!-- Teal accent dot -->
+  <circle cx="61" cy="68" r="3" fill="#38B2AC"/>
+</svg>
