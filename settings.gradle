@@ -1,0 +1,20 @@
+pluginManagement {
+    repositories {
+        gradlePluginPortal()
+        google()
+        mavenCentral()
+    }
+}
+
+// odr-core-android holds odrcore's java classes and libodr_jni.so in one AAR, so the two
+// halves cannot drift apart. From maven central rather than github packages, which wants
+// authentication even for a public artifact - f-droid and other clean builders have none.
+dependencyResolutionManagement {
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = "FormaDocs"
+include ':app'
