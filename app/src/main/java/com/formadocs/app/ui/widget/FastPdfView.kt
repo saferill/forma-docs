@@ -10,7 +10,10 @@ import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.util.AttributeSet
 import android.util.LruCache
+import android.view.GestureDetector
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -26,7 +29,7 @@ import java.util.concurrent.Executors
 /**
  * Lightweight native PDF viewer backed by Android's built-in [PdfRenderer] (PDFium). Renders only
  * the pages currently near the viewport so large (50-500 MB) PDFs open almost instantly without
- * HTML conversion.
+ * HTML conversion. Supports pinch-to-zoom, double-tap zoom, and panning while zoomed in.
  */
 class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) :
     FrameLayout(context, attrs) {
@@ -42,6 +45,35 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private var pdfRenderer: PdfRenderer? = null
     private var pageCount: Int = 0
     private var destroyed: Boolean = false
+
+    private var zoomScale: Float = 1f
+    private var panX: Float = 0f
+    private var lastTouchX: Float = 0f
+    private var isPanning: Boolean = false
+
+    private val scaleDetector =
+        ScaleGestureDetector(
+            context,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    val nextScale = (zoomScale * detector.scaleFactor).coerceIn(MIN_ZOOM, MAX_ZOOM)
+                    applyZoom(nextScale)
+                    return true
+                }
+            },
+        )
+
+    private val gestureDetector =
+        GestureDetector(
+            context,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    val target = if (zoomScale > 1.1f) MIN_ZOOM else DOUBLE_TAP_ZOOM
+                    applyZoom(target)
+                    return true
+                }
+            },
+        )
 
     private val bitmapCache =
         object : LruCache<Int, Bitmap>(24 * 1024) {
@@ -81,6 +113,51 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                 bottomMargin = dp(20)
             }
         addView(pageIndicator, indicatorParams)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        scaleDetector.onTouchEvent(ev)
+        gestureDetector.onTouchEvent(ev)
+
+        if (zoomScale > 1f && !scaleDetector.isInProgress) {
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    lastTouchX = ev.x
+                    isPanning = true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (isPanning && ev.pointerCount == 1) {
+                        val dx = ev.x - lastTouchX
+                        lastTouchX = ev.x
+                        panX = clampPanX(panX + dx)
+                        recyclerView.translationX = panX
+                    }
+                }
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> isPanning = false
+            }
+        }
+
+        // While pinching, don't let RecyclerView scroll erratically
+        if (scaleDetector.isInProgress) {
+            return true
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun applyZoom(scale: Float) {
+        zoomScale = scale
+        recyclerView.pivotX = width / 2f
+        recyclerView.pivotY = height / 2f
+        recyclerView.scaleX = zoomScale
+        recyclerView.scaleY = zoomScale
+        panX = if (zoomScale <= 1f) 0f else clampPanX(panX)
+        recyclerView.translationX = panX
+    }
+
+    private fun clampPanX(x: Float): Float {
+        val maxOffset = ((width * (zoomScale - 1f)) / 2f).coerceAtLeast(0f)
+        return x.coerceIn(-maxOffset, maxOffset)
     }
 
     fun open(pdfPath: String) {
@@ -203,5 +280,11 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
 
     private class PdfPageViewHolder(val imageView: ImageView) : RecyclerView.ViewHolder(imageView) {
         @Volatile var boundPage: Int = -1
+    }
+
+    private companion object {
+        const val MIN_ZOOM = 1f
+        const val DOUBLE_TAP_ZOOM = 2.2f
+        const val MAX_ZOOM = 4f
     }
 }
