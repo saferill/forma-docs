@@ -1,5 +1,6 @@
 package com.formadocs.app.ui.activity
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.text.Editable
@@ -15,10 +16,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.formadocs.app.BuildConfig
 import com.formadocs.app.R
 import com.formadocs.app.background.MimeTypeResolver
 import com.formadocs.app.background.NewDocumentTemplate
 import com.formadocs.app.background.RecentDocumentList
+import com.formadocs.app.background.UpdateChecker
 import com.formadocs.app.nonfree.AnalyticsConstants
 import com.formadocs.app.ui.SnackbarHelper
 import com.formadocs.app.ui.widget.DocumentCategory
@@ -241,6 +244,14 @@ class LandingFragment : Fragment(), LandingAdapter.Listener {
                     state.catchAllEnabled,
                 )
             )
+
+            items.add(
+                LandingItem.Action(
+                    LandingItem.ACTION_CHECK_UPDATES,
+                    R.string.landing_check_updates,
+                    R.drawable.ic_system_update,
+                )
+            )
         }
 
         adapter.submitList(items)
@@ -347,6 +358,59 @@ class LandingFragment : Fragment(), LandingAdapter.Listener {
             LandingItem.ACTION_SUPPORT -> mainActivity.offerSupport()
             LandingItem.ACTION_SPONSOR -> mainActivity.openSponsorPage()
             LandingItem.ACTION_PRIVACY_OPTIONS -> mainActivity.showPrivacyOptions()
+            LandingItem.ACTION_CHECK_UPDATES -> checkForUpdates()
+        }
+    }
+
+    private fun checkForUpdates() {
+        val activity = activity ?: return
+        SnackbarHelper.show(
+            activity,
+            R.string.update_checking,
+            null,
+            isIndefinite = false,
+            isError = false,
+        )
+
+        UpdateChecker.check(BuildConfig.VERSION_NAME) { result ->
+            val currentActivity = getActivity() ?: return@check
+            if (!isAdded) return@check
+
+            when (result) {
+                is UpdateChecker.Result.UpToDate -> {
+                    SnackbarHelper.show(
+                        currentActivity,
+                        getString(R.string.update_up_to_date, result.currentVersion),
+                        null,
+                        isIndefinite = false,
+                        isError = false,
+                    )
+                }
+
+                is UpdateChecker.Result.UpdateAvailable -> {
+                    SnackbarHelper.dismiss(currentActivity)
+                    val message =
+                        result.changelog.ifBlank { getString(R.string.update_available_fallback) }
+                    MaterialAlertDialogBuilder(currentActivity)
+                        .setTitle(getString(R.string.update_available_title, result.latestVersion))
+                        .setMessage(message)
+                        .setPositiveButton(R.string.update_available_open) { _, _ ->
+                            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(result.releaseUrl)))
+                        }
+                        .setNegativeButton(R.string.not_now, null)
+                        .show()
+                }
+
+                UpdateChecker.Result.Error -> {
+                    SnackbarHelper.show(
+                        currentActivity,
+                        R.string.update_check_failed,
+                        null,
+                        isIndefinite = false,
+                        isError = true,
+                    )
+                }
+            }
         }
     }
 
