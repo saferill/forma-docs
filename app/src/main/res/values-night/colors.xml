@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Forma Docs Material 3 Dark theme palette: Soft Indigo + sleek charcoal -->
+<resources>
+
+    <color name="md_primary">#B8C4FF</color>
+    <color name="md_on_primary">#12266B</color>
+    <color name="md_primary_container">#233882</color>
+    <color name="md_on_primary_container">#DDE3FF</color>
+
+    <color name="md_secondary">#BCC6E2</color>
+    <color name="md_on_secondary">#263047</color>
+    <color name="md_secondary_container">#3C4660</color>
+    <color name="md_on_secondary_container">#D8E1FA</color>
+
+    <color name="md_surface">#111319</color>
+    <color name="md_on_surface">#E5E7F0</color>
+    <color name="md_surface_variant">#272B36</color>
+    <color name="md_on_surface_variant">#B8BECD</color>
+    <color name="md_surface_container">#1A1D26</color>
+
+    <color name="md_tertiary">#8FD4C6</color>
+    <color name="md_on_tertiary">#003830</color>
+    <color name="md_tertiary_container">#145147</color>
+    <color name="md_on_tertiary_container">#B8EFE4</color>
+
+    <color name="md_inverse_surface">#E5E7F0</color>
+    <color name="md_inverse_on_surface">#2B2E38</color>
+    <color name="md_inverse_primary">#354B9C</color>
+
+    <color name="md_outline">#848A9A</color>
+    <color name="md_outline_variant">#2E3342</color>
+
+    <color name="md_error">#FFB4AB</color>
+    <color name="md_on_error">#690005</color>
+    <color name="md_error_container">#93000A</color>
+    <color name="md_on_error_container">#FFDAD6</color>
+
+</resources>

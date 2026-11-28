@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Forma Docs Material 3 Light theme palette: Deep Indigo + clean editorial off-white -->
+<resources>
+
+    <color name="md_primary">#354B9C</color>
+    <color name="md_on_primary">#FFFFFF</color>
+    <color name="md_primary_container">#DDE3FF</color>
+    <color name="md_on_primary_container">#0A1B57</color>
+
+    <color name="md_secondary">#545E78</color>
+    <color name="md_on_secondary">#FFFFFF</color>
+    <color name="md_secondary_container">#D8E1FA</color>
+    <color name="md_on_secondary_container">#111B32</color>
+
+    <color name="md_surface">#F8F9FC</color>
+    <color name="md_on_surface">#161820</color>
+    <color name="md_surface_variant">#E4E7F0</color>
+    <color name="md_on_surface_variant">#494E5C</color>
+    <color name="md_surface_container">#FFFFFF</color>
+
+    <color name="md_tertiary">#2E6A60</color>
+    <color name="md_on_tertiary">#FFFFFF</color>
+    <color name="md_tertiary_container">#B8EFE4</color>
+    <color name="md_on_tertiary_container">#00201B</color>
+
+    <color name="md_inverse_surface">#2B2E38</color>
+    <color name="md_inverse_on_surface">#F0F2F7</color>
+    <color name="md_inverse_primary">#B8C4FF</color>
+
+    <color name="md_outline">#777C8B</color>
+    <color name="md_outline_variant">#D6DBE8</color>
+
+    <color name="md_error">#BA1A1A</color>
+    <color name="md_on_error">#FFFFFF</color>
+    <color name="md_error_container">#FFDAD6</color>
+    <color name="md_on_error_container">#410002</color>
+
+    <!-- Documents keep the background they were authored against in both themes. -->
+    <color name="document_background">#FFFFFF</color>
+
+    <!-- Dims the document while the actions are unfolded. -->
+    <color name="document_actions_scrim">#52000000</color>
+
+    <!-- Kept for legacy layout resource references -->
+    <color name="house_ad_headline">#161820</color>
+    <color name="house_ad_subline">#6B7280</color>
+    <color name="house_ad_pill">#354B9C</color>
+    <color name="house_ad_divider">#E3E6EA</color>
+
+</resources>
