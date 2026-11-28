@@ -1,0 +1,223 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_title" translatable="false">Forma Docs</string>
+
+    <string name="dialog_broken_file_title">Couldn\'t open this file</string>
+    <string name="dialog_broken_file">The file may be damaged or in an unsupported format. Try opening it in another app.</string>
+    <string name="dialog_network_denied_title">Network access is off</string>
+    <string name="dialog_network_denied">This app shows documents through a connection that stays on your device, so it needs the Network permission. It does not send your files anywhere. Turn on Network in the app\'s settings, then open the file again.</string>
+    <string name="dialog_network_denied_settings">Open settings</string>
+    <string name="toast_error_find_file">Couldn\'t find file. Maybe it doesn\'t exist any longer?</string>
+    <string name="toast_error_illegal_file_reopen">Unsupported file format. Try opening it in another app.</string>
+    <!-- a sheet bigger than the device can lay out - see SpreadsheetBudget -->
+    <string name="toast_hint_sheet_cut_rows">This sheet is too big to show in full. Showing the first %1$s of %2$s rows.</string>
+    <string name="toast_hint_sheet_cut_columns">This sheet is too big to show in full. Showing the first %1$s of %2$s columns.</string>
+    <string name="toast_hint_sheet_cut_rows_and_columns">This sheet is too big to show in full. Showing the first %1$s of %2$s rows and %3$s of %4$s columns.</string>
+    <string name="toast_hint_unsupported_file">Not happy with how the file is displayed? Open it in another app instead.</string>
+    <string name="toast_error_save_nofile">No place to save the file to chosen.</string>
+    <string name="toast_error_save_failed">File could not be saved. Please try again or save to another location.</string>
+    <string name="toast_error_out_of_memory">Device out of memory! Too many pictures, or file too big.</string>
+    <string name="toast_error_password_protected">This document is password-protected</string>
+    <!-- an encryption that odrcore cannot decrypt: no password field, so say why there is none -->
+    <string name="toast_error_cannot_decrypt">This document is protected in a way that this app cannot open. Try opening it in another app.</string>
+    <string name="dialog_loading_title">Loading…</string>
+    <string name="dialog_generic_loading_message">Please wait, this could take a few minutes.</string>
+    <string name="menu_search">Search in document</string>
+    <string name="menu_open_with">Open with...</string>
+    <string name="menu_share">Share document</string>
+    <string name="menu_edit">Edit document</string>
+    <string name="menu_privacy_options">Ad privacy settings</string>
+
+    <!-- the house ad, shown when a request does not fill. three angles at the same offer;
+         the short headlines are what a narrow phone gets once the rest drops out -->
+    <string name="house_ad_support_headline">Support Forma Docs</string>
+    <string name="house_ad_support_headline_short">Support us</string>
+    <string name="house_ad_support_subline">Get Pro — no ads, ever</string>
+    <string name="house_ad_support_subline_wide">It is open source and ad-supported. Pro drops the advertisement.</string>
+    <string name="house_ad_ad_free_headline">Read without ads</string>
+    <string name="house_ad_ad_free_subline">Forma Docs — a one-time purchase</string>
+    <string name="house_ad_ad_free_subline_wide">Forma Docs is the same reader, minus the advertisement.</string>
+    <string name="house_ad_open_source_headline">Open source, kept free</string>
+    <string name="house_ad_open_source_headline_short">Open source</string>
+    <string name="house_ad_open_source_subline">Pro pays for it — and drops the ads</string>
+    <string name="house_ad_open_source_subline_wide">Buying Pro funds the work and removes the advertisement.</string>
+    <string name="house_ad_cta_go_pro">Go Pro</string>
+    <string name="house_ad_cta_get_pro">Get Pro</string>
+    <string name="menu_fullscreen">Fullscreen mode</string>
+    <string name="menu_night_mode">Night mode</string>
+    <string name="menu_day_mode">Day mode</string>
+    <string name="menu_documents_dark">Darken documents</string>
+    <string name="menu_documents_light">Keep documents light</string>
+    <string name="menu_pdfs_dark">Darken PDFs</string>
+    <string name="menu_pdfs_light">Keep PDFs light</string>
+    <string name="menu_images_dark">Darken images</string>
+    <string name="menu_images_light">Keep images light</string>
+    <string name="menu_fit_to_screen">Fit to screen</string>
+    <string name="menu_page_borders">Show page borders</string>
+    <string name="menu_cloud_print">Print document</string>
+    <string name="menu_tts">Text-To-Speech</string>
+    <string name="crouton_error_open_app">Couldn\'t open selected app.</string>
+    <string name="action_find_previous">Previous</string>
+    <string name="action_find_next">Next</string>
+    <string name="action_find_on_page">Find on page</string>
+    <string name="action_tts_play">Play</string>
+    <string name="action_tts_pause">Pause</string>
+    <string name="action_tts_next">Next</string>
+    <string name="action_tts_previous">Previous</string>
+    <string name="action_edit_save">Save</string>
+    <string name="action_contact">Contact</string>
+    <string name="landing_intro_open_all">This is on by default, so that apps like \"Samsung My Files\" can open documents here. Turn it off and this app offers to open only the document types that it supports.</string>
+    <string name="landing_intro_view">Forma Docs allows you to view and edit your documents (.docx, .xlsx, .pptx, .odt, .ods, .odp, .pdf, and more) wherever you are.</string>
+    <string name="landing_intro_search">With Forma Docs you can read and search through your documents in a breeze.</string>
+    <string name="landing_intro_edit">Found one last typo left to fix ahead of your big presentation? It now supports modifications too!</string>
+    <string name="landing_section_pinned">Pinned</string>
+    <string name="landing_section_recent">Recent</string>
+    <string name="action_pin_document">Pin document</string>
+    <string name="landing_section_intro">What you can do</string>
+    <string name="landing_section_settings">Settings</string>
+    <string name="landing_pagination_title">Show page borders</string>
+    <string name="landing_pagination_body">Keep the side margins of a printed page instead of filling the screen.</string>
+    <string name="landing_catch_all_title">Offer to open any file</string>
+    <string name="landing_sponsor">Support us on GitHub</string>
+    <string name="landing_recent_removed">Removed from recent</string>
+    <string name="landing_undo">Undo</string>
+    <string name="landing_open_file">Open file</string>
+    <!-- under the Open button. ☰ is the menu button at the top left of Android's file picker -->
+    <string name="landing_open_hint">Can\'t find your file? Tap ☰ in the picker, or open it from your file manager.</string>
+    <string name="landing_brand_tagline">All-in-One Document Reader &amp; Editor</string>
+    <string name="landing_search_hint">Search recent documents…</string>
+    <string name="action_clear_search">Clear search</string>
+    <string name="landing_empty_title">Ready to read &amp; edit</string>
+    <string name="landing_no_matching_documents">No documents match your search or filter.</string>
+    <string name="filter_all">All</string>
+    <string name="filter_docs">Docs</string>
+    <string name="filter_sheets">Sheets</string>
+    <string name="filter_slides">Slides</string>
+    <string name="filter_pdf">PDF</string>
+    <string name="filter_other">Other</string>
+    <string name="landing_new_file">New document</string>
+    <string name="new_doc_dialog_title">Create new document</string>
+    <string name="new_doc_word">Document (.docx)</string>
+    <string name="new_doc_spreadsheet">Spreadsheet (.xlsx)</string>
+    <string name="new_doc_presentation">Presentation (.pptx)</string>
+    <string name="new_doc_text">Plain Text (.txt)</string>
+    <string name="toast_error_create_failed">Could not create the new document.</string>
+    <string name="document_actions_more">More actions</string>
+    <string name="document_actions_close">Close actions</string>
+    <string name="tts_status_reading">Reading…</string>
+    <string name="tts_status_initializing">Initializing TTS…</string>
+    <string name="tts_status_ready">Ready!</string>
+    <string name="tts_status_failed">TTS failed.</string>
+    <string name="tts_status_paused">Paused.</string>
+    <string name="tts_status_finished">Finished.</string>
+    <string name="toast_edit_status_saved">Document saved.</string>
+    <string name="crouton_printing">Printing…</string>
+    <!-- a snackbar whose OK button starts the purchase, so it says what OK will do.
+         There has been no menu to remove ads from since the options menu went -->
+    <string name="crouton_pass">Need more space to read? Tap OK to see how to remove the ads.</string>
+    <string name="reopen_chooser_title">Open using another app installed on your device:</string>
+
+    <!-- spelled out in the messages above too, where translators need it in context -->
+    <string name="support_email" translatable="false">support@formadocs.app</string>
+
+    <!-- the edit mode: the bar on top, and the strip of tools under it -->
+    <string name="menu_annotate">Mark up PDF</string>
+    <!-- said as marking starts, and again where a tool is pressed with nothing selected -->
+    <string name="action_annotate_banner">Select text, then a tool, to mark it</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_redo">Redo</string>
+    <string name="tool_bold">Bold</string>
+    <string name="tool_italic">Italic</string>
+    <string name="tool_underline">Underline</string>
+    <string name="tool_strikethrough">Strikethrough</string>
+    <string name="tool_text_color">Text color</string>
+    <string name="tool_highlight">Highlight</string>
+    <string name="tool_font_size">Text size</string>
+    <!-- the color behind a cell of a spreadsheet -->
+    <string name="tool_fill">Fill</string>
+    <!-- the tool that opens the four alignments; each name below is one of them -->
+    <string name="tool_align">Alignment</string>
+    <string name="tool_align_left">Align left</string>
+    <string name="tool_align_center">Center</string>
+    <string name="tool_align_right">Align right</string>
+    <string name="tool_align_justify">Justify</string>
+    <!-- the spreadsheet tool that opens the six edits below; each acts on the rows or the
+         columns that the selection spans -->
+    <string name="tool_rows_columns">Rows and columns</string>
+    <string name="tool_insert_rows_above">Insert rows above</string>
+    <string name="tool_insert_rows_below">Insert rows below</string>
+    <string name="tool_delete_rows">Delete rows</string>
+    <string name="tool_insert_columns_left">Insert columns left</string>
+    <string name="tool_insert_columns_right">Insert columns right</string>
+    <string name="tool_delete_columns">Delete columns</string>
+    <!-- what a long press on a tool opens, which picks the color it uses: "Highlight color" -->
+    <string name="tool_color_of">%1$s color</string>
+    <!-- "12 pt", the size of the selected text; the number alone captions the size tool -->
+    <string name="tool_font_size_points">%1$s pt</string>
+    <string name="tool_mark_highlight">Highlight</string>
+    <string name="tool_mark_underline">Underline</string>
+    <string name="tool_mark_strike_out">Strike out</string>
+    <string name="tool_mark_squiggly">Squiggly underline</string>
+    <string name="tool_mark_draw">Draw</string>
+    <string name="color_black">Black</string>
+    <string name="color_red">Red</string>
+    <string name="color_yellow">Yellow</string>
+    <string name="color_green">Green</string>
+    <string name="color_blue">Blue</string>
+    <string name="color_pink">Pink</string>
+    <string name="color_none">No highlight</string>
+    <string name="color_no_fill">No fill</string>
+    <!-- a badge in front of the tools in the free app; the tools behind it are Pro's -->
+    <string name="tool_pro_badge">Pro</string>
+    <!-- the free app's gate: which tools are Pro, and which tool stays free in that kind of
+         document -->
+    <string name="pro_offer_title">Pro feature</string>
+    <string name="pro_offer_formatting">Bold, italic, colors, text size, and new or joined paragraphs are Pro features. The highlighter is free.</string>
+    <string name="pro_offer_sheet">Bold, italic, colors, text size, alignment, formulas, and inserting or deleting rows and columns are Pro features. The fill is free.</string>
+    <string name="pro_offer_markup">Underline, strikethrough and drawing on a PDF are Pro features. The highlighter is free.</string>
+    <string name="not_now">Not now</string>
+    <!-- the free app's purchase sheet, from the gate above or from "Support the app". The
+         pass is a subscription, and Play requires the renewal terms next to the offer. The
+         button carries the price when Play gives one -->
+    <string name="pass_title">Support Forma Docs</string>
+    <string name="pass_why">A small team makes Forma Docs. The app does not track you, but the ads in the free version can. Your purchase removes the ads and pays for updates and new features.</string>
+    <string name="pass_buy">Subscribe for %1$s per year</string>
+    <string name="pass_buy_no_price">Subscribe</string>
+    <string name="pass_terms">No ads and all Pro features for 1 year. Renews every year. Cancel any time in Google Play.</string>
+    <string name="pass_get_pro">Pay once: get the Pro app</string>
+    <!-- the subscribe button, tapped while Play has no pass to sell -->
+    <string name="pass_unavailable">Google Play is not available. Sign in to Google Play and try again.</string>
+    <string name="pass_unlocked">Thank you! The Pro features are now on.</string>
+    <string name="pass_unlocked_editing">Thank you! Leave the edit mode to use every Pro tool.</string>
+    <!-- when Play gives back an earlier purchase, for example after a reinstall -->
+    <string name="pass_restored">Your purchase is restored. The Pro features are on.</string>
+    <string name="pass_restored_editing">Your purchase is restored. Leave the edit mode to use every Pro tool.</string>
+    <!-- a locked tool, tapped while the Pro features are on but the page has not been rendered again -->
+    <string name="pass_on_editing">The Pro features are on. Leave the edit mode to use every Pro tool.</string>
+    <!-- the way to the free app's purchase sheet, or in Foss to GitHub Sponsors -->
+    <string name="menu_support">Support the app</string>
+    <!-- what the document says when an edit is not taken, by the reason the page gives -->
+    <string name="edit_refused_new_line">A line break inside a paragraph cannot be saved. Press Enter for a new paragraph.</string>
+    <string name="edit_refused_formula">That cell holds a formula and stays as it is.</string>
+    <string name="edit_refused_formula_input">Typing a formula is not supported yet.</string>
+    <string name="edit_refused_formula_invalid">That formula cannot be read. Check it and try again.</string>
+    <string name="edit_refused_rich">That cell holds more than plain text and stays as it is.</string>
+    <string name="edit_refused_shapes">That cell holds a drawing and stays as it is.</string>
+    <string name="edit_refused_read_only">This document cannot be edited.</string>
+    <string name="edit_refused_range">An edit cannot reach over a picture or a table.</string>
+    <string name="edit_refused_unsupported">That edit is not possible here.</string>
+    <string name="edit_refused_array">That cell is part of an array formula and stays as it is.</string>
+    <string name="edit_refused_sheet_cut">Only part of this sheet is shown, so it cannot be edited here.</string>
+    <plurals name="edit_cells_stale">
+        <item quantity="one">%d formula cell shows a result your edit made out of date. Saving computes it again where it can.</item>
+        <item quantity="other">%d formula cells show results your edit made out of date. Saving computes them again where it can.</item>
+    </plurals>
+
+    <!--  iOS -->
+    <string name="ok">OK</string>
+    <string name="cancel">Cancel</string>
+    <string name="alert_unsaved_changes">Unsaved changes</string>
+    <string name="alert_save_now">Do you want to save them now?</string>
+    <string name="alert_discard_changes">Discard</string>
+
+</resources>
