@@ -260,6 +260,16 @@
     <string name="cancel">Cancel</string>
     <string name="toast_edit_saved_with_pending_changes">Earlier changes were saved, but newer edits have not been saved yet. Save again to keep them.</string>
     <string name="toast_edit_status_saved_unverified">Saved, but this storage provider did not allow verifying the written file.</string>
+    <string name="recovery_found_title_single">Recovery backup available</string>
+    <string name="recovery_found_title_plural">%d recovery backups available</string>
+    <string name="recovery_detail_body">Document: %1$s\nSize: %2$s\nSaved: %3$s\nStatus: %4$s\n\nYou can export this backup to a new file without overwriting your original document.</string>
+    <string name="recovery_action_later">Later</string>
+    <string name="recovery_delete_confirm_title">Delete recovery backup?</string>
+    <string name="recovery_delete_confirm_body">Delete the private backup for %1$s? This cannot be undone.</string>
+    <string name="recovery_reason_interrupted">Save was interrupted before completion</string>
+    <string name="recovery_reason_unverified">Save finished, but file verification was not supported</string>
+    <string name="recovery_reason_rollback_failed">Save failed and rollback could not restore the target</string>
+    <string name="recovery_reason_corrupt_metadata">Backup found with missing or unreadable metadata</string>
     <string name="alert_unsaved_changes">Unsaved changes</string>
     <string name="alert_save_now">Do you want to save them now?</string>
     <string name="alert_discard_changes">Discard</string>

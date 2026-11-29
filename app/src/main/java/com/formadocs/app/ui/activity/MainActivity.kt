@@ -38,6 +38,7 @@ import com.formadocs.app.background.PersistedUriPermissions
 import com.formadocs.app.background.PrintingManager
 import com.formadocs.app.background.RecentDocumentsUtil
 import com.formadocs.app.background.RecoveryExportResult
+import com.formadocs.app.background.RecoveryJournal
 import com.formadocs.app.background.ReviewInvitation
 import com.formadocs.app.background.SaveTargetKind
 import com.formadocs.app.nonfree.AdManager
@@ -53,6 +54,7 @@ import com.formadocs.app.ui.FindActionModeCallback
 import com.formadocs.app.ui.OpenFileIdling
 import com.formadocs.app.ui.SnackbarHelper
 import com.formadocs.app.ui.TtsActionModeCallback
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.formadocs.app.ui.widget.DocumentActions
 
 class MainActivity : AppCompatActivity() {
@@ -219,11 +221,14 @@ class MainActivity : AppCompatActivity() {
         }
 
     private var pendingRecoveryFile: java.io.File? = null
+    private var pendingRecoveryEntry: RecoveryJournal.RecoveryEntry? = null
 
     private val exportRecoveryLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val recovery = pendingRecoveryFile
+            val entry = pendingRecoveryEntry
             pendingRecoveryFile = null
+            pendingRecoveryEntry = null
             if (result.resultCode != Activity.RESULT_OK || recovery == null || !recovery.exists()) {
                 return@registerForActivityResult
             }
@@ -234,7 +239,7 @@ class MainActivity : AppCompatActivity() {
                         DocumentSaver.exportRecovery(
                             recovery,
                             DocumentSaver.contentResolverIo(appCtx, target),
-                            onLog = { e -> crashManager.log(e, target) },
+                            onLog = { e -> crashManager.log(e) },
                         )
                     handler.post {
                         if (isFinishing || isDestroyed) return@post
@@ -246,7 +251,10 @@ class MainActivity : AppCompatActivity() {
                                     R.string.toast_recovery_exported,
                                     R.string.action_delete_recovery,
                                     {
-                                        if (recovery.delete()) {
+                                        val deleted =
+                                            if (entry != null) RecoveryJournal.deleteEntry(entry)
+                                            else recovery.delete()
+                                        if (deleted) {
                                             SnackbarHelper.show(
                                                 this,
                                                 R.string.toast_recovery_deleted,
@@ -287,18 +295,36 @@ class MainActivity : AppCompatActivity() {
         }
 
     fun exportRecoveryFile(recoveryFile: java.io.File) {
+        pendingRecoveryEntry = null
         pendingRecoveryFile = recoveryFile
+        launchRecoveryExportIntent(
+            displayName = documentFragment?.lastFilename ?: recoveryFile.name,
+            mimeType = documentFragment?.lastFileType ?: "application/octet-stream",
+        )
+    }
+
+    private fun exportRecoveryEntry(entry: RecoveryJournal.RecoveryEntry) {
+        pendingRecoveryEntry = entry
+        pendingRecoveryFile = entry.backupFile
+        launchRecoveryExportIntent(
+            displayName = entry.displayName,
+            mimeType = entry.mimeType ?: "application/octet-stream",
+        )
+    }
+
+    private fun launchRecoveryExportIntent(displayName: String, mimeType: String) {
         val intent =
             Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = documentFragment?.lastFileType ?: "application/octet-stream"
-                putExtra(Intent.EXTRA_TITLE, documentFragment?.lastFilename ?: recoveryFile.name)
+                type = mimeType
+                putExtra(Intent.EXTRA_TITLE, displayName)
             }
         try {
             leftForOwnActivity = true
             exportRecoveryLauncher.launch(intent)
         } catch (e: ActivityNotFoundException) {
             pendingRecoveryFile = null
+            pendingRecoveryEntry = null
             crashManager.log(e)
             SnackbarHelper.show(
                 this,
@@ -309,6 +335,98 @@ class MainActivity : AppCompatActivity() {
             )
         }
     }
+
+    private fun checkPendingRecoveriesOnLaunch() {
+        val recoveryDir = java.io.File(applicationContext.filesDir, DocumentSaver.RECOVERY_DIR_NAME)
+        Thread {
+                val entries = RecoveryJournal.scanPending(recoveryDir)
+                if (entries.isEmpty()) return@Thread
+                handler.post {
+                    if (isFinishing || isDestroyed) return@post
+                    showPendingRecoveriesDialog(entries)
+                }
+            }
+            .start()
+    }
+
+    private fun showPendingRecoveriesDialog(entries: List<RecoveryJournal.RecoveryEntry>) {
+        if (entries.size == 1) {
+            showRecoveryEntryDetailDialog(entries.first())
+            return
+        }
+
+        val labels =
+            entries
+                .map { entry ->
+                    val size = android.text.format.Formatter.formatShortFileSize(this, entry.backupSizeBytes)
+                    "${entry.displayName} ($size) — ${describeRecoveryReason(entry.reason)}"
+                }
+                .toTypedArray()
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(getString(R.string.recovery_found_title_plural, entries.size))
+            .setItems(labels) { _, which -> showRecoveryEntryDetailDialog(entries[which]) }
+            .setNegativeButton(R.string.recovery_action_later, null)
+            .show()
+    }
+
+    private fun showRecoveryEntryDetailDialog(entry: RecoveryJournal.RecoveryEntry) {
+        val size = android.text.format.Formatter.formatShortFileSize(this, entry.backupSizeBytes)
+        val date =
+            android.text.format.DateFormat.getMediumDateFormat(this)
+                .format(java.util.Date(entry.updatedAtMs))
+        val message =
+            getString(
+                R.string.recovery_detail_body,
+                entry.displayName,
+                size,
+                date,
+                describeRecoveryReason(entry.reason),
+            )
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.recovery_found_title_single)
+            .setMessage(message)
+            .setPositiveButton(R.string.action_export_recovery) { _, _ ->
+                exportRecoveryEntry(entry)
+            }
+            .setNegativeButton(R.string.action_delete_recovery) { _, _ ->
+                confirmDeleteRecoveryEntry(entry)
+            }
+            .setNeutralButton(R.string.recovery_action_later, null)
+            .show()
+    }
+
+    private fun confirmDeleteRecoveryEntry(entry: RecoveryJournal.RecoveryEntry) {
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.recovery_delete_confirm_title)
+            .setMessage(getString(R.string.recovery_delete_confirm_body, entry.displayName))
+            .setPositiveButton(R.string.action_delete_recovery) { _, _ ->
+                if (RecoveryJournal.deleteEntry(entry)) {
+                    SnackbarHelper.show(
+                        this,
+                        R.string.toast_recovery_deleted,
+                        null,
+                        isIndefinite = false,
+                        isError = false,
+                    )
+                }
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private fun describeRecoveryReason(reason: RecoveryJournal.AttentionReason): String =
+        when (reason) {
+            RecoveryJournal.AttentionReason.INTERRUPTED_WRITE ->
+                getString(R.string.recovery_reason_interrupted)
+            RecoveryJournal.AttentionReason.UNVERIFIED_WRITE ->
+                getString(R.string.recovery_reason_unverified)
+            RecoveryJournal.AttentionReason.ROLLBACK_FAILED ->
+                getString(R.string.recovery_reason_rollback_failed)
+            RecoveryJournal.AttentionReason.ORPHANED_OR_CORRUPT ->
+                getString(R.string.recovery_reason_corrupt_metadata)
+        }
 
     /**
      * Persists only the read/write URI flags actually granted by the provider in [resultFlags].
@@ -433,6 +551,10 @@ class MainActivity : AppCompatActivity() {
         // reclaims the grants of documents that dropped off the recent list; hits the
         // filesystem and the permission binder, so off the main thread
         Thread { PersistedUriPermissions.prune(applicationContext) }.start()
+
+        if (savedInstanceState == null) {
+            checkPendingRecoveriesOnLaunch()
+        }
 
         crashManager.log("onCreate")
 
@@ -746,8 +868,9 @@ class MainActivity : AppCompatActivity() {
             }
 
             DocumentActions.ACTION_SEARCH -> {
+                val pageView = documentFragment?.pageView ?: return
                 val findActionModeCallback = FindActionModeCallback(this)
-                documentFragment?.pageView?.let { findActionModeCallback.setWebView(it) }
+                findActionModeCallback.setWebView(pageView)
                 currentActionMode = startSupportActionMode(findActionModeCallback)
 
                 analyticsManager.report("menu_search")

@@ -196,6 +196,16 @@
     <string name="cancel">Batal</string>
     <string name="toast_edit_saved_with_pending_changes">Perubahan sebelumnya sudah tersimpan, tetapi ada edit lebih baru yang belum tersimpan. Simpan lagi agar tidak hilang.</string>
     <string name="toast_edit_status_saved_unverified">Tersimpan, tetapi penyedia penyimpanan ini tidak mengizinkan verifikasi isi file.</string>
+    <string name="recovery_found_title_single">Salinan pemulihan tersedia</string>
+    <string name="recovery_found_title_plural">%d salinan pemulihan tersedia</string>
+    <string name="recovery_detail_body">Dokumen: %1$s\nUkuran: %2$s\nWaktu: %3$s\nStatus: %4$s\n\nAnda dapat mengekspor salinan ini ke file baru tanpa menimpa dokumen asli.</string>
+    <string name="recovery_action_later">Nanti</string>
+    <string name="recovery_delete_confirm_title">Hapus salinan pemulihan?</string>
+    <string name="recovery_delete_confirm_body">Hapus salinan cadangan privat untuk %1$s? Tindakan ini tidak dapat dibatalkan.</string>
+    <string name="recovery_reason_interrupted">Penyimpanan terhenti sebelum selesai</string>
+    <string name="recovery_reason_unverified">Penyimpanan selesai, tetapi isi file tidak dapat diverifikasi</string>
+    <string name="recovery_reason_rollback_failed">Penyimpanan gagal dan pemulihan otomatis tidak berhasil</string>
+    <string name="recovery_reason_corrupt_metadata">Salinan ditemukan tetapi metadata hilang atau rusak</string>
     <string name="alert_unsaved_changes">Perubahan belum disimpan</string>
     <string name="alert_save_now">Apakah Anda ingin menyimpannya sekarang?</string>
     <string name="alert_discard_changes">Buang</string>
