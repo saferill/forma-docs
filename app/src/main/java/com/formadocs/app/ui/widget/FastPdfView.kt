@@ -48,6 +48,9 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
     private var pdfRenderer: PdfRenderer? = null
     private var pageCount: Int = 0
     private var destroyed: Boolean = false
+    private var initialPageIndex: Int = 0
+
+    var onPageChanged: ((Int) -> Unit)? = null
 
     private var zoomScale: Float = 1f
     private var panX: Float = 0f
@@ -166,7 +169,8 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         return x.coerceIn(-maxOffset, maxOffset)
     }
 
-    fun open(pdfPath: String) {
+    fun open(pdfPath: String, startPageIndex: Int = 0) {
+        initialPageIndex = startPageIndex.coerceAtLeast(0)
         renderExecutor.execute {
             if (destroyed) return@execute
             try {
@@ -179,6 +183,9 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
                     if (destroyed) return@post
                     pageCount = count
                     adapter.notifyDataSetChanged()
+                    if (initialPageIndex in 1 until count) {
+                        layoutManager.scrollToPositionWithOffset(initialPageIndex, 0)
+                    }
                     updatePageIndicator()
                 }
             } catch (_: Throwable) {
@@ -186,6 +193,8 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             }
         }
     }
+
+    fun currentPageIndex(): Int = layoutManager.findFirstVisibleItemPosition().coerceAtLeast(0)
 
     fun destroy() {
         destroyed = true
@@ -244,6 +253,7 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         val pos = layoutManager.findFirstVisibleItemPosition().coerceAtLeast(0)
         pageIndicator.text = "${pos + 1} / $pageCount"
         pageIndicator.visibility = View.VISIBLE
+        onPageChanged?.invoke(pos)
     }
 
     private fun targetRenderWidth(): Int {
