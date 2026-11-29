@@ -101,6 +101,12 @@ object RecentDocumentsUtil {
         }
     }
 
+    /** Clears all entries from the recent document history without deleting any files. */
+    @Synchronized
+    fun clearRecentDocuments(context: Context) {
+        write(context, emptyList())
+    }
+
     private fun read(context: Context): List<RecentDocumentList.Entry> {
         val entries =
             JsonFileStore.read(context, FILENAME) { document ->

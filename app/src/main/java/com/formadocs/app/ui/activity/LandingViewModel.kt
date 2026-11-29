@@ -199,6 +199,16 @@ class LandingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun clearRecentDocuments() {
+        executor.execute {
+            val context = getApplication<Application>()
+            RecentDocumentsUtil.clearRecentDocuments(context)
+            PersistedUriPermissions.prune(context)
+
+            publishSync(dropUnreachable = false)
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
 

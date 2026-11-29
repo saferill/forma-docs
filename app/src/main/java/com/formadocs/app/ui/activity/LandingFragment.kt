@@ -18,6 +18,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.formadocs.app.BuildConfig
 import com.formadocs.app.R
+import com.formadocs.app.background.AppPreferences
 import com.formadocs.app.background.MimeTypeResolver
 import com.formadocs.app.background.NewDocumentTemplate
 import com.formadocs.app.background.RecentDocumentList
@@ -41,18 +42,26 @@ class LandingFragment : Fragment(), LandingAdapter.Listener {
 
     private lateinit var viewModel: LandingViewModel
 
+    private enum class SortOrder {
+        RECENT,
+        NAME_ASC,
+        NAME_DESC,
+    }
+
     private lateinit var adapter: LandingAdapter
     private lateinit var list: RecyclerView
     private lateinit var fab: ExtendedFloatingActionButton
     private lateinit var newFab: FloatingActionButton
     private lateinit var searchInput: EditText
     private lateinit var searchClear: ImageButton
+    private lateinit var sortButton: ImageButton
     private lateinit var filterChips: ChipGroup
 
     private var lastState: LandingViewModel.State? = null
     private var lastDocuments: List<RecentDocumentList.Entry> = emptyList()
     private var searchQuery: String = ""
     private var selectedCategory: DocumentCategory = DocumentCategory.ALL
+    private var sortOrder: SortOrder = SortOrder.RECENT
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -83,7 +92,12 @@ class LandingFragment : Fragment(), LandingAdapter.Listener {
 
         searchInput = view.findViewById(R.id.landing_search_input)
         searchClear = view.findViewById(R.id.landing_search_clear)
+        sortButton = view.findViewById(R.id.landing_sort_button)
         filterChips = view.findViewById(R.id.landing_filter_chips)
+
+        val savedSort = AppPreferences.of(requireContext()).getString(PREF_SORT_ORDER, null)
+        sortOrder = SortOrder.entries.firstOrNull { it.name == savedSort } ?: SortOrder.RECENT
+        sortButton.setOnClickListener { showSortDialog() }
 
         searchInput.addTextChangedListener(
             object : TextWatcher {
@@ -173,8 +187,8 @@ class LandingFragment : Fragment(), LandingAdapter.Listener {
                 items.add(LandingItem.Header(R.string.landing_section_recent))
                 items.add(LandingItem.EmptyFilter())
             } else {
-                val pinned = filtered.filter { it.uri in state.pinnedUris }
-                val unpinned = filtered.filter { it.uri !in state.pinnedUris }
+                val pinned = sortEntries(filtered.filter { it.uri in state.pinnedUris })
+                val unpinned = sortEntries(filtered.filter { it.uri !in state.pinnedUris })
 
                 if (pinned.isNotEmpty()) {
                     items.add(LandingItem.Header(R.string.landing_section_pinned))
@@ -252,6 +266,16 @@ class LandingFragment : Fragment(), LandingAdapter.Listener {
                     R.drawable.ic_system_update,
                 )
             )
+
+            if (state.documents.isNotEmpty()) {
+                items.add(
+                    LandingItem.Action(
+                        LandingItem.ACTION_CLEAR_RECENT,
+                        R.string.landing_clear_recent,
+                        R.drawable.ic_delete_sweep,
+                    )
+                )
+            }
         }
 
         adapter.submitList(items)
@@ -359,7 +383,56 @@ class LandingFragment : Fragment(), LandingAdapter.Listener {
             LandingItem.ACTION_SPONSOR -> mainActivity.openSponsorPage()
             LandingItem.ACTION_PRIVACY_OPTIONS -> mainActivity.showPrivacyOptions()
             LandingItem.ACTION_CHECK_UPDATES -> checkForUpdates()
+            LandingItem.ACTION_CLEAR_RECENT -> confirmClearRecent()
         }
+    }
+
+    private fun sortEntries(
+        entries: List<RecentDocumentList.Entry>
+    ): List<RecentDocumentList.Entry> =
+        when (sortOrder) {
+            SortOrder.RECENT -> entries
+            SortOrder.NAME_ASC -> entries.sortedBy { it.filename.lowercase() }
+            SortOrder.NAME_DESC -> entries.sortedByDescending { it.filename.lowercase() }
+        }
+
+    private fun showSortDialog() {
+        val options =
+            arrayOf(
+                getString(R.string.sort_recent),
+                getString(R.string.sort_name_asc),
+                getString(R.string.sort_name_desc),
+            )
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.sort_dialog_title)
+            .setSingleChoiceItems(options, sortOrder.ordinal) { dialog, which ->
+                sortOrder = SortOrder.entries[which]
+                AppPreferences.of(requireContext())
+                    .edit()
+                    .putString(PREF_SORT_ORDER, sortOrder.name)
+                    .apply()
+                lastState?.let { render(it) }
+                dialog.dismiss()
+            }
+            .show()
+    }
+
+    private fun confirmClearRecent() {
+        MaterialAlertDialogBuilder(requireContext())
+            .setTitle(R.string.clear_recent_dialog_title)
+            .setMessage(R.string.clear_recent_dialog_message)
+            .setPositiveButton(R.string.clear_recent_confirm) { _, _ ->
+                viewModel.clearRecentDocuments()
+                SnackbarHelper.show(
+                    requireActivity(),
+                    R.string.landing_recent_cleared,
+                    null,
+                    isIndefinite = false,
+                    isError = false,
+                )
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun checkForUpdates() {
@@ -469,5 +542,6 @@ class LandingFragment : Fragment(), LandingAdapter.Listener {
 
     companion object {
         const val FRAGMENT_TAG: String = "landing_fragment"
+        private const val PREF_SORT_ORDER: String = "landing_sort_order"
     }
 }
