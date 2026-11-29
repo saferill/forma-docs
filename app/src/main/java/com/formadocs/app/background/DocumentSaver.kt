@@ -5,6 +5,7 @@ import android.net.Uri
 import com.formadocs.app.nonfree.CrashManager
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -32,9 +33,9 @@ class DocumentSaver(
     internal sealed class BackupState {
         object EmptyTarget : BackupState()
 
-        class BackedUp(val file: File) : BackupState()
+        class BackedUp(val handle: RecoveryJournal.Handle, val sizeBytes: Long) : BackupState()
 
-        class Failed(val error: Throwable) : BackupState()
+        class Failed(val error: Throwable, val isStorageOrJournalError: Boolean = false) : BackupState()
     }
 
     fun save(
@@ -78,18 +79,17 @@ class DocumentSaver(
 
             val io = contentResolverIo(context, target)
             val recoveryDir = File(context.filesDir, RECOVERY_DIR_NAME)
-            val tempDir = File(context.cacheDir, "save_tmp")
             return writeWithBackup(
                 source = fileToSave,
                 io = io,
-                tempDir = tempDir,
                 recoveryDir = recoveryDir,
                 targetKind = targetKind,
                 recoveryNameHint = document.file.filename,
-                onLog = { e -> crashManager.log(e, target) },
+                mimeType = document.file.mimeType,
+                onLog = { e -> crashManager.log(e) },
             )
         } catch (e: Throwable) {
-            crashManager.log(e, target)
+            crashManager.log(e)
             return SaveResult.Failure.WriteFailed(e)
         } finally {
             edited?.delete()
@@ -112,48 +112,54 @@ class DocumentSaver(
             }
 
         /**
-         * Pure-JVM save pipeline:
-         * 1. Probe & back up target. Even for [SaveTargetKind.NEW_FILE], if readable bytes exist we
-         *    back them up and protect them (never blindly assume ACTION_CREATE_DOCUMENT is empty).
-         *    If unreadable: allow proceeding ONLY for [SaveTargetKind.NEW_FILE] (write-only new SAF
-         *    target); refuse [SaveTargetKind.OVERWRITE_EXISTING] and [SaveTargetKind.UNKNOWN] with
-         *    [SaveResult.Failure.BackupFailed].
-         * 2. Try "wt" (truncate). If provider rejects "wt", allow default write ONLY when target is
-         *    proven empty, is a write-only [SaveTargetKind.NEW_FILE], or `source.length() >= existingLength`.
-         *    Flush and close errors always propagate as failures.
-         * 3. If write fails mid-way on a backed-up target, roll back via truncate. If rollback fails,
-         *    persist backup in [recoveryDir] (private app storage, not cacheDir).
+         * Pure-JVM save pipeline with durable pre-overwrite backup & write-ahead journal:
+         * 1. Probe & back up target directly into [recoveryDir] (private storage, never cacheDir)
+         *    and fsync before committing `BACKUP_READY`.
+         *    - Readable non-empty target -> `BackedUp` (even for `NEW_FILE`).
+         *    - Readable empty target -> `EmptyTarget`.
+         *    - Unreadable target -> allowed ONLY for `NEW_FILE` with `"wt"`; refused (`BackupFailed`)
+         *      for `OVERWRITE_EXISTING` / `UNKNOWN`.
+         *    - Any storage/journal error (e.g. ENOSPC) -> refused (`BackupFailed`) before touching target.
+         * 2. Commit `WRITING` atomically BEFORE opening the SAF target for truncate/write.
+         * 3. Write via `"wt"`, or safe default-write fallback (refused if target is unreadable or
+         *    `source.length() < existingLength`).
+         * 4. Verify bytes via read-back:
+         *    - Match -> mark `VERIFIED`, clean up backup+journal, return `SuccessVerified`.
+         *    - Unreadable -> mark `UNVERIFIED`, KEEP backup+journal, return `SuccessUnverified`.
+         *    - Mismatch or I/O error -> rollback; if rollback fails, mark `FAILED_NEEDS_RECOVERY`
+         *      and keep backup+journal in [recoveryDir].
          */
         fun writeWithBackup(
             source: File,
             io: TargetIo,
-            tempDir: File,
             recoveryDir: File,
             targetKind: SaveTargetKind = SaveTargetKind.UNKNOWN,
             recoveryNameHint: String? = null,
+            mimeType: String? = null,
             onLog: (Throwable) -> Unit = {},
+            onBeforeTargetOpen: (() -> Unit)? = null,
         ): SaveResult {
-            val backupState = backUp(io, tempDir, onLog)
-            val backupFile: File?
+            val backupState = backUpToRecovery(io, recoveryDir, recoveryNameHint, mimeType, onLog)
+            val journalHandle: RecoveryJournal.Handle?
             val existingLength: Long
             val targetUnreadableNewFile: Boolean
 
             when (backupState) {
                 BackupState.EmptyTarget -> {
-                    backupFile = null
+                    journalHandle = null
                     existingLength = 0L
                     targetUnreadableNewFile = false
                 }
                 is BackupState.BackedUp -> {
-                    backupFile = backupState.file
-                    existingLength = backupState.file.length()
+                    journalHandle = backupState.handle
+                    existingLength = backupState.sizeBytes
                     targetUnreadableNewFile = false
                 }
                 is BackupState.Failed -> {
-                    if (targetKind == SaveTargetKind.NEW_FILE) {
-                        // Write-only provider on a newly created SAF document: no backup possible,
-                        // proceed only for explicitly newly created targets.
-                        backupFile = null
+                    if (!backupState.isStorageOrJournalError && targetKind == SaveTargetKind.NEW_FILE) {
+                        // Write-only provider on a newly created SAF document: no pre-existing
+                        // bytes can be read; only proceed if provider supports "wt".
+                        journalHandle = null
                         existingLength = 0L
                         targetUnreadableNewFile = true
                     } else {
@@ -162,7 +168,20 @@ class DocumentSaver(
                 }
             }
 
-            var keepBackupAsRecovery = false
+            // Commit WRITING to journal BEFORE opening target for truncate/write.
+            if (journalHandle != null) {
+                try {
+                    journalHandle.transitionTo(RecoveryJournal.RecoveryState.WRITING)
+                } catch (e: Throwable) {
+                    onLog(e)
+                    journalHandle.cleanup()
+                    return SaveResult.Failure.BackupFailed
+                }
+            }
+
+            onBeforeTargetOpen?.invoke()
+
+            var keepRecovery = false
             try {
                 val truncateStream =
                     try {
@@ -181,6 +200,7 @@ class DocumentSaver(
                     // - target is unreadable (size/contents unknown, even for ACTION_CREATE_DOCUMENT), or
                     // - target has existing bytes longer than the new file (would leave corrupt tail bytes).
                     if (targetUnreadableNewFile || (existingLength > 0L && source.length() < existingLength)) {
+                        // Target was never opened for writing; safe to clean up pre-write backup.
                         return SaveResult.Failure.TruncateUnsupported
                     }
 
@@ -196,17 +216,43 @@ class DocumentSaver(
 
                 // Read-back verification: distinguish verified vs unverified (write-only) vs mismatch.
                 when (verifyContentMatches(source, io)) {
-                    true -> return SaveResult.SuccessVerified
-                    null -> return SaveResult.SuccessUnverified
+                    true -> {
+                        try {
+                            journalHandle?.transitionTo(RecoveryJournal.RecoveryState.VERIFIED)
+                        } catch (e: Throwable) {
+                            onLog(e)
+                        }
+                        return SaveResult.SuccessVerified
+                    }
+                    null -> {
+                        // NEVER auto-delete backup when write result is unverified!
+                        if (journalHandle != null) {
+                            keepRecovery = true
+                            try {
+                                journalHandle.transitionTo(RecoveryJournal.RecoveryState.UNVERIFIED)
+                            } catch (e: Throwable) {
+                                onLog(e)
+                            }
+                        }
+                        return SaveResult.SuccessUnverified
+                    }
                     false -> {
                         val mismatch = IOException("post-write read-back content mismatch")
-                        if (backupFile != null) {
-                            val restored = restore(io, backupFile, onLog)
+                        if (journalHandle != null) {
+                            val restored = restore(io, journalHandle.backupFile, onLog)
                             if (!restored) {
-                                val recovery =
-                                    persistRecoveryCopy(backupFile, recoveryDir, recoveryNameHint)
-                                keepBackupAsRecovery = true
-                                return SaveResult.Failure.RollbackFailed(recovery, mismatch)
+                                keepRecovery = true
+                                try {
+                                    journalHandle.transitionTo(
+                                        RecoveryJournal.RecoveryState.FAILED_NEEDS_RECOVERY
+                                    )
+                                } catch (e: Throwable) {
+                                    onLog(e)
+                                }
+                                return SaveResult.Failure.RollbackFailed(
+                                    journalHandle.backupFile,
+                                    mismatch,
+                                )
                             }
                             return if (usedTruncate) {
                                 SaveResult.Failure.WriteFailed(mismatch)
@@ -219,18 +265,27 @@ class DocumentSaver(
                 }
             } catch (writeError: Throwable) {
                 onLog(writeError)
-                if (backupFile != null) {
-                    val restored = restore(io, backupFile, onLog)
+                if (journalHandle != null) {
+                    val restored = restore(io, journalHandle.backupFile, onLog)
                     if (!restored) {
-                        val recovery = persistRecoveryCopy(backupFile, recoveryDir, recoveryNameHint)
-                        keepBackupAsRecovery = true
-                        return SaveResult.Failure.RollbackFailed(recovery, writeError)
+                        keepRecovery = true
+                        try {
+                            journalHandle.transitionTo(
+                                RecoveryJournal.RecoveryState.FAILED_NEEDS_RECOVERY
+                            )
+                        } catch (e: Throwable) {
+                            onLog(e)
+                        }
+                        return SaveResult.Failure.RollbackFailed(
+                            journalHandle.backupFile,
+                            writeError,
+                        )
                     }
                 }
                 return SaveResult.Failure.WriteFailed(writeError)
             } finally {
-                if (!keepBackupAsRecovery) {
-                    backupFile?.delete()
+                if (!keepRecovery) {
+                    journalHandle?.cleanup()
                 }
             }
         }
@@ -301,28 +356,49 @@ class DocumentSaver(
             }
         }
 
-        private fun backUp(
+        private fun backUpToRecovery(
             io: TargetIo,
-            tempDir: File,
+            recoveryDir: File,
+            displayNameHint: String?,
+            mimeType: String?,
             onLog: (Throwable) -> Unit,
         ): BackupState {
-            tempDir.mkdirs()
-            val backup = File.createTempFile("save-backup-", ".tmp", tempDir)
-            return try {
-                val input =
+            // Probe target readability first so write-only NEW_FILE targets do not create empty journals.
+            val input =
+                try {
                     io.openInput()
-                        ?: throw IOException("cannot open target for backup read")
-                StreamUtil.copy(input, backup)
-                if (backup.length() > 0L) {
-                    BackupState.BackedUp(backup)
-                } else {
-                    backup.delete()
-                    BackupState.EmptyTarget
+                        ?: return BackupState.Failed(
+                            IOException("cannot open target for backup read"),
+                            isStorageOrJournalError = false,
+                        )
+                } catch (e: Throwable) {
+                    onLog(e)
+                    return BackupState.Failed(e, isStorageOrJournalError = false)
+                }
+
+            var handle: RecoveryJournal.Handle? = null
+            return try {
+                input.use { stream ->
+                    handle = RecoveryJournal.begin(recoveryDir, displayNameHint, mimeType)
+                    val backupFile = handle!!.backupFile
+                    FileOutputStream(backupFile).use { out ->
+                        StreamUtil.copy(stream, out)
+                        out.flush()
+                        out.fd.sync()
+                    }
+                    val size = backupFile.length()
+                    if (size > 0L) {
+                        handle!!.transitionTo(RecoveryJournal.RecoveryState.BACKUP_READY)
+                        BackupState.BackedUp(handle!!, size)
+                    } else {
+                        handle!!.cleanup()
+                        BackupState.EmptyTarget
+                    }
                 }
             } catch (e: Throwable) {
                 onLog(e)
-                backup.delete()
-                BackupState.Failed(e)
+                handle?.cleanup()
+                BackupState.Failed(e, isStorageOrJournalError = true)
             }
         }
 
@@ -388,25 +464,6 @@ class DocumentSaver(
                 total += r
             }
             return total
-        }
-
-        private fun persistRecoveryCopy(
-            backup: File,
-            recoveryDir: File,
-            nameHint: String?,
-        ): File {
-            recoveryDir.mkdirs()
-            val safeName =
-                (nameHint ?: "document")
-                    .replace(Regex("[^A-Za-z0-9._-]"), "_")
-                    .take(64)
-            val dest = File(recoveryDir, "recovery_${System.currentTimeMillis()}_$safeName")
-            if (backup.renameTo(dest)) {
-                return dest
-            }
-            StreamUtil.copy(backup, dest)
-            backup.delete()
-            return dest
         }
     }
 }

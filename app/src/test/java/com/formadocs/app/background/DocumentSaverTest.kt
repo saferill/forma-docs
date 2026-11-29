@@ -17,13 +17,11 @@ import org.junit.Test
 class DocumentSaverTest {
 
     private lateinit var tempRoot: File
-    private lateinit var tempDir: File
     private lateinit var recoveryDir: File
 
     @Before
     fun setUp() {
         tempRoot = Files.createTempDirectory("doc-saver-test-").toFile()
-        tempDir = File(tempRoot, "tmp")
         recoveryDir = File(tempRoot, "recovery")
     }
 
@@ -128,7 +126,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.NEW_FILE,
             )
@@ -146,7 +143,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.NEW_FILE,
             )
@@ -170,7 +166,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.NEW_FILE,
             )
@@ -189,7 +184,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.NEW_FILE,
             )
@@ -211,7 +205,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.OVERWRITE_EXISTING,
             )
@@ -231,7 +224,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.OVERWRITE_EXISTING,
             )
@@ -249,7 +241,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.OVERWRITE_EXISTING,
             )
@@ -273,7 +264,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.OVERWRITE_EXISTING,
             )
@@ -299,7 +289,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.OVERWRITE_EXISTING,
                 recoveryNameHint = "important.odt",
@@ -326,7 +315,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.OVERWRITE_EXISTING,
                 recoveryNameHint = "doc.docx",
@@ -349,7 +337,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.UNKNOWN,
             )
@@ -357,7 +344,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.OVERWRITE_EXISTING,
             )
@@ -383,7 +369,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.OVERWRITE_EXISTING,
             )
@@ -409,7 +394,6 @@ class DocumentSaverTest {
             DocumentSaver.writeWithBackup(
                 source,
                 target,
-                tempDir,
                 recoveryDir,
                 targetKind = SaveTargetKind.OVERWRITE_EXISTING,
                 recoveryNameHint = "report.docx",
@@ -419,7 +403,6 @@ class DocumentSaverTest {
         val recoveryFile = (result as SaveResult.Failure.RollbackFailed).recoveryFile
         assertTrue(recoveryFile.exists())
         assertEquals(recoveryDir.canonicalFile, recoveryFile.parentFile?.canonicalFile)
-        assertFalse(recoveryFile.canonicalPath.startsWith(tempDir.canonicalPath))
         assertArrayEquals(original, recoveryFile.readBytes())
     }
 
