@@ -109,6 +109,9 @@
     <string name="update_available_fallback">A newer version of Forma Docs is available on GitHub Releases.</string>
     <string name="update_available_open">Open Release</string>
     <string name="update_check_failed">Couldn\'t check for updates. Check your internet connection.</string>
+    <string name="pdf_jump_to_page_title">Go to page</string>
+    <string name="pdf_jump_to_page_hint">Page number (1–%1$d)</string>
+    <string name="pdf_jump_to_page_go">Go</string>
     <string name="document_actions_more">More actions</string>
     <string name="document_actions_close">Close actions</string>
     <string name="tts_status_reading">Reading…</string>

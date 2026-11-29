@@ -8,6 +8,7 @@ import android.graphics.pdf.PdfRenderer
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.text.InputType
 import android.util.AttributeSet
 import android.util.LruCache
 import android.view.GestureDetector
@@ -16,6 +17,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
@@ -23,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.formadocs.app.R
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.io.File
 import java.util.concurrent.Executors
 
@@ -105,8 +108,11 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
         pageIndicator.setBackgroundResource(R.drawable.bg_document_action_label)
         pageIndicator.setTextColor(ContextCompat.getColor(context, R.color.md_on_surface))
         pageIndicator.textSize = 12f
-        pageIndicator.setPadding(dp(12), dp(6), dp(12), dp(6))
+        pageIndicator.setPadding(dp(14), dp(7), dp(14), dp(7))
         pageIndicator.visibility = View.GONE
+        pageIndicator.isClickable = true
+        pageIndicator.isFocusable = true
+        pageIndicator.setOnClickListener { showJumpToPageDialog() }
         val indicatorParams =
             LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
                 gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
@@ -195,6 +201,39 @@ class FastPdfView @JvmOverloads constructor(context: Context, attrs: AttributeSe
             fileDescriptor = null
         }
         renderExecutor.shutdown()
+    }
+
+    private fun showJumpToPageDialog() {
+        if (pageCount <= 1) return
+
+        val current = layoutManager.findFirstVisibleItemPosition().coerceAtLeast(0) + 1
+        val input =
+            EditText(context).apply {
+                inputType = InputType.TYPE_CLASS_NUMBER
+                hint = context.getString(R.string.pdf_jump_to_page_hint, pageCount)
+                setText(current.toString())
+                setSelection(text.length)
+            }
+
+        val container =
+            FrameLayout(context).apply {
+                val padH = dp(24)
+                val padTop = dp(12)
+                setPadding(padH, padTop, padH, 0)
+                addView(input)
+            }
+
+        MaterialAlertDialogBuilder(context)
+            .setTitle(R.string.pdf_jump_to_page_title)
+            .setView(container)
+            .setPositiveButton(R.string.pdf_jump_to_page_go) { _, _ ->
+                val targetPage = input.text?.toString()?.trim()?.toIntOrNull() ?: return@setPositiveButton
+                val index = (targetPage - 1).coerceIn(0, pageCount - 1)
+                layoutManager.scrollToPositionWithOffset(index, 0)
+                pageIndicator.text = "${index + 1} / $pageCount"
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     private fun updatePageIndicator() {
