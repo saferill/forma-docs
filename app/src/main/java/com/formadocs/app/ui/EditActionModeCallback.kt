@@ -73,6 +73,10 @@ class EditActionModeCallback(
     }
 
     override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
+        if (documentFragment.isEditingFrozen()) {
+            return true
+        }
+
         when (item.itemId) {
             R.id.edit_undo -> {
                 activity.analyticsManager.report("menu_edit_undo")
@@ -105,10 +109,12 @@ class EditActionModeCallback(
 
         documentFragment.setEditing(false)
 
-        // the page keeps its edits with the mode off. not when the document is being closed: that
-        // asked already
+        // Exiting edit mode: Save reloads the saved target (onSaved = null), never discardEdits().
         if (documentFragment.isAdded && documentFragment.hasUnsavedEdits()) {
-            activity.confirmLeavingEdits { documentFragment.discardEdits() }
+            activity.confirmLeavingEdits(
+                onDiscard = { documentFragment.discardEdits() },
+                onSaved = null,
+            )
         }
     }
 

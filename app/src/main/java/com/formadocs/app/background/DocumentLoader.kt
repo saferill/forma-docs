@@ -67,8 +67,14 @@ class DocumentLoader(application: Application) : AndroidViewModel(application) {
         backgroundHandler.post { renderSync(request, file) }
     }
 
-    fun save(document: LoadedDocument, target: Uri, payload: String?) {
-        backgroundHandler.post { saveSync(document, target, payload) }
+    fun save(
+        document: LoadedDocument,
+        target: Uri,
+        operation: SaveOperation,
+        targetKind: SaveTargetKind,
+        saveId: Long,
+    ) {
+        backgroundHandler.post { saveSync(document, target, operation, targetKind, saveId) }
     }
 
     /**
@@ -260,15 +266,29 @@ class DocumentLoader(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun saveSync(document: LoadedDocument, target: Uri, payload: String?) {
-        try {
-            documentSaver.save(document, target, payload)
-
-            deliver { it.onSaveSuccess(target) }
-        } catch (e: Throwable) {
-            failed("save_error", document.file, document.request, e)
-
-            deliver { it.onSaveError() }
+    private fun saveSync(
+        document: LoadedDocument,
+        target: Uri,
+        operation: SaveOperation,
+        targetKind: SaveTargetKind,
+        saveId: Long,
+    ) {
+        when (val result = documentSaver.save(document, target, operation, targetKind)) {
+            SaveResult.SuccessVerified -> deliver { it.onSaveSuccess(target, saveId, verified = true) }
+            SaveResult.SuccessUnverified -> deliver { it.onSaveSuccess(target, saveId, verified = false) }
+            is SaveResult.Failure -> {
+                val cause =
+                    when (result) {
+                        is SaveResult.Failure.WriteFailed -> result.cause
+                        is SaveResult.Failure.RollbackFailed -> result.cause
+                        SaveResult.Failure.TruncateUnsupported ->
+                            IllegalStateException("provider rejected truncate on non-empty target")
+                        SaveResult.Failure.BackupFailed ->
+                            IllegalStateException("target could not be backed up before overwrite")
+                    }
+                failed("save_error", document.file, document.request, cause)
+                deliver { it.onSaveError(result, saveId) }
+            }
         }
     }
 
@@ -339,9 +359,9 @@ class DocumentLoader(application: Application) : AndroidViewModel(application) {
         /** [file] is null when the document could not be read at all. */
         fun onError(request: DocumentRequest, file: IdentifiedFile?, error: Throwable)
 
-        fun onSaveSuccess(target: Uri)
+        fun onSaveSuccess(target: Uri, saveId: Long, verified: Boolean)
 
-        fun onSaveError()
+        fun onSaveError(failure: SaveResult.Failure, saveId: Long)
     }
 
     private companion object {

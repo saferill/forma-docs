@@ -30,13 +30,16 @@ import androidx.lifecycle.ViewModelProvider
 import com.formadocs.app.R
 import com.formadocs.app.background.CatchAllSetting
 import com.formadocs.app.background.DocumentLoader
+import com.formadocs.app.background.DocumentSaver
 import com.formadocs.app.background.NewDocumentTemplate
 import com.formadocs.app.background.NightModeSetting
 import com.formadocs.app.background.PaginationSetting
 import com.formadocs.app.background.PersistedUriPermissions
 import com.formadocs.app.background.PrintingManager
 import com.formadocs.app.background.RecentDocumentsUtil
+import com.formadocs.app.background.RecoveryExportResult
 import com.formadocs.app.background.ReviewInvitation
+import com.formadocs.app.background.SaveTargetKind
 import com.formadocs.app.nonfree.AdManager
 import com.formadocs.app.nonfree.AnalyticsConstants
 import com.formadocs.app.nonfree.AnalyticsManager
@@ -198,15 +201,141 @@ class MainActivity : AppCompatActivity() {
     // ACTION_CREATE_DOCUMENT, the target the current document is saved to
     private val createDocumentLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-            if (result.resultCode != Activity.RESULT_OK) return@registerForActivityResult
+            if (result.resultCode != Activity.RESULT_OK) {
+                documentFragment?.cancelPendingSave()
+                return@registerForActivityResult
+            }
 
-            val outFile = result.data?.data ?: return@registerForActivityResult
+            val data = result.data
+            val outFile = data?.data ?: run {
+                documentFragment?.cancelPendingSave()
+                return@registerForActivityResult
+            }
 
-            PersistedUriPermissions.takeRead(this, outFile)
+            persistGrantedUriPermissions(outFile, data.flags)
             lastSaveUri = outFile
 
-            documentFragment?.save(outFile)
+            documentFragment?.save(outFile, SaveTargetKind.NEW_FILE)
         }
+
+    private var pendingRecoveryFile: java.io.File? = null
+
+    private val exportRecoveryLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val recovery = pendingRecoveryFile
+            pendingRecoveryFile = null
+            if (result.resultCode != Activity.RESULT_OK || recovery == null || !recovery.exists()) {
+                return@registerForActivityResult
+            }
+            val target = result.data?.data ?: return@registerForActivityResult
+            val appCtx = applicationContext
+            Thread {
+                    val exportResult =
+                        DocumentSaver.exportRecovery(
+                            recovery,
+                            DocumentSaver.contentResolverIo(appCtx, target),
+                            onLog = { e -> crashManager.log(e, target) },
+                        )
+                    handler.post {
+                        if (isFinishing || isDestroyed) return@post
+                        when (exportResult) {
+                            RecoveryExportResult.Verified -> {
+                                // Keep recovery copy until user explicitly confirms deletion
+                                SnackbarHelper.show(
+                                    this,
+                                    R.string.toast_recovery_exported,
+                                    R.string.action_delete_recovery,
+                                    {
+                                        if (recovery.delete()) {
+                                            SnackbarHelper.show(
+                                                this,
+                                                R.string.toast_recovery_deleted,
+                                                null,
+                                                isIndefinite = false,
+                                                isError = false,
+                                            )
+                                        }
+                                    },
+                                    isIndefinite = true,
+                                    isError = false,
+                                )
+                            }
+
+                            RecoveryExportResult.WrittenUnverified -> {
+                                SnackbarHelper.show(
+                                    this,
+                                    R.string.toast_recovery_exported_unverified,
+                                    null,
+                                    isIndefinite = true,
+                                    isError = false,
+                                )
+                            }
+
+                            is RecoveryExportResult.Failed -> {
+                                SnackbarHelper.show(
+                                    this,
+                                    R.string.toast_recovery_export_failed,
+                                    null,
+                                    isIndefinite = true,
+                                    isError = true,
+                                )
+                            }
+                        }
+                    }
+                }
+                .start()
+        }
+
+    fun exportRecoveryFile(recoveryFile: java.io.File) {
+        pendingRecoveryFile = recoveryFile
+        val intent =
+            Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = documentFragment?.lastFileType ?: "application/octet-stream"
+                putExtra(Intent.EXTRA_TITLE, documentFragment?.lastFilename ?: recoveryFile.name)
+            }
+        try {
+            leftForOwnActivity = true
+            exportRecoveryLauncher.launch(intent)
+        } catch (e: ActivityNotFoundException) {
+            pendingRecoveryFile = null
+            crashManager.log(e)
+            SnackbarHelper.show(
+                this,
+                R.string.toast_error_no_save_picker,
+                null,
+                isIndefinite = true,
+                isError = true,
+            )
+        }
+    }
+
+    /**
+     * Persists only the read/write URI flags actually granted by the provider in [resultFlags].
+     * Falls back to read-only persist if combined persist is rejected; never assumes write is
+     * persistable on every SAF provider.
+     */
+    private fun persistGrantedUriPermissions(uri: Uri, resultFlags: Int) {
+        val granted =
+            resultFlags and
+                (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        if (granted != 0) {
+            try {
+                contentResolver.takePersistableUriPermission(uri, granted)
+                return
+            } catch (e: SecurityException) {
+                crashManager.log(e, uri)
+            }
+        }
+        if ((granted and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
+            PersistedUriPermissions.takeRead(this, uri)
+        }
+    }
+
+    fun requestSaveAs() {
+        lastSaveUri = null
+        requestSave()
+    }
 
     private var pendingNewTemplate: NewDocumentTemplate? = null
 
@@ -218,15 +347,9 @@ class MainActivity : AppCompatActivity() {
                 return@registerForActivityResult
             }
 
-            val outFile = result.data?.data ?: return@registerForActivityResult
-            try {
-                contentResolver.takePersistableUriPermission(
-                    outFile,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-                )
-            } catch (_: SecurityException) {
-                PersistedUriPermissions.takeRead(this, outFile)
-            }
+            val data = result.data
+            val outFile = data?.data ?: return@registerForActivityResult
+            persistGrantedUriPermissions(outFile, data.flags)
 
             if (template.writeTo(this, outFile)) {
                 loadUri(outFile)
@@ -453,7 +576,7 @@ class MainActivity : AppCompatActivity() {
 
         val lastSaveUri = this.lastSaveUri
         if (lastSaveUri != null) {
-            documentFragment.save(lastSaveUri)
+            documentFragment.save(lastSaveUri, SaveTargetKind.OVERWRITE_EXISTING)
 
             return
         }
@@ -470,9 +593,17 @@ class MainActivity : AppCompatActivity() {
 
             leftForOwnActivity = true
             createDocumentLauncher.launch(intent)
-        } catch (e: ActivityNotFoundException) {
-            // a device with nothing handling ACTION_CREATE_DOCUMENT - there is nowhere to save to
+        } catch (e: Throwable) {
+            // No picker available or launch failed: cancel pending save, unfreeze editing, keep edits
             crashManager.log(e)
+            documentFragment.cancelPendingSave()
+            SnackbarHelper.show(
+                this,
+                R.string.toast_error_no_save_picker,
+                null,
+                isIndefinite = true,
+                isError = true,
+            )
         }
     }
 
@@ -527,13 +658,15 @@ class MainActivity : AppCompatActivity() {
 
         crashManager.log("onNewIntent loadUri")
 
-        loadUri(data, true)
+        confirmLeavingEdits {
+            loadUri(data, true)
 
-        analyticsManager.report(
-            AnalyticsConstants.EVENT_SELECT_CONTENT,
-            AnalyticsConstants.PARAM_CONTENT_TYPE,
-            "other",
-        )
+            analyticsManager.report(
+                AnalyticsConstants.EVENT_SELECT_CONTENT,
+                AnalyticsConstants.PARAM_CONTENT_TYPE,
+                "other",
+            )
+        }
     }
 
     // the play services availability dialog calls startActivityForResult() itself with a request
@@ -1026,15 +1159,31 @@ class MainActivity : AppCompatActivity() {
      * come from.
      */
     fun confirmLeavingEdits(leave: () -> Unit) {
-        // onDestroy finishes the edit mode, which asks here: a dialog on a window that is going
-        // away throws BadTokenException. the edits go with the activity
+        confirmLeavingEdits(onDiscard = leave, onSaved = leave)
+    }
+
+    fun confirmLeavingEdits(
+        onDiscard: () -> Unit,
+        onSaved: (() -> Unit)?,
+    ) {
         if (isFinishing || isDestroyed) {
             return
         }
 
         val documentFragment = this.documentFragment
+        if (documentFragment != null && documentFragment.isSaveWriteInProgress()) {
+            SnackbarHelper.show(
+                this,
+                R.string.toast_save_in_progress,
+                null,
+                isIndefinite = false,
+                isError = false,
+            )
+            return
+        }
+
         if (documentFragment == null || !documentFragment.hasUnsavedEdits()) {
-            leave()
+            onDiscard()
 
             return
         }
@@ -1047,12 +1196,16 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton(R.string.action_edit_save) { _, _ ->
                 analyticsManager.report("alert_unsaved_changes_yes")
 
-                documentFragment.prepareSave({ requestSave() }, false)
+                documentFragment.setPendingOnSaved(onSaved)
+                documentFragment.prepareSave({ requestSave() }, false) {
+                    documentFragment.cancelPendingSave()
+                }
             }
             .setNegativeButton(R.string.alert_discard_changes) { _, _ ->
                 analyticsManager.report("alert_unsaved_changes_no")
 
-                leave()
+                documentFragment.setPendingOnSaved(null)
+                onDiscard()
             }
             .setNeutralButton(android.R.string.cancel, null)
             .show()

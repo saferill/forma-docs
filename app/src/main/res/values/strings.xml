@@ -16,6 +16,20 @@
     <string name="toast_hint_unsupported_file">Not happy with how the file is displayed? Open it in another app instead.</string>
     <string name="toast_error_save_nofile">No place to save the file to chosen.</string>
     <string name="toast_error_save_failed">File could not be saved. Please try again or save to another location.</string>
+    <string name="toast_error_save_payload">Could not read your edits from the page. Your changes are still open — please try saving again.</string>
+    <string name="toast_error_save_truncate">This storage provider cannot safely overwrite the existing file. Choose another location with Save As.</string>
+    <string name="toast_error_save_backup">Could not back up the existing file before overwriting. Choose another location with Save As.</string>
+    <string name="action_save_as">Save As</string>
+    <string name="dialog_recovery_title">Save failed — recovery copy kept</string>
+    <string name="dialog_recovery_message">Saving failed and restoring the original file also failed. A backup copy of your previous file was kept in app private storage. Export it now to a safe location.</string>
+    <string name="action_export_recovery">Export recovery copy</string>
+    <string name="toast_recovery_exported">Recovery copy exported and verified.</string>
+    <string name="toast_recovery_exported_unverified">Recovery copy written, but this provider did not allow read-back verification. The recovery copy is still kept in app storage.</string>
+    <string name="toast_recovery_export_failed">Could not export recovery copy. It is still kept in app storage.</string>
+    <string name="action_delete_recovery">Delete backup</string>
+    <string name="toast_recovery_deleted">Recovery copy deleted.</string>
+    <string name="toast_error_no_save_picker">No file picker app is available to choose a save location. Your edits are still open.</string>
+    <string name="toast_save_in_progress">A save is currently in progress. Please wait for it to finish.</string>
     <string name="toast_error_out_of_memory">Device out of memory! Too many pictures, or file too big.</string>
     <string name="toast_error_password_protected">This document is password-protected</string>
     <!-- an encryption that odrcore cannot decrypt: no password field, so say why there is none -->
@@ -244,6 +258,8 @@
     <!--  iOS -->
     <string name="ok">OK</string>
     <string name="cancel">Cancel</string>
+    <string name="toast_edit_saved_with_pending_changes">Earlier changes were saved, but newer edits have not been saved yet. Save again to keep them.</string>
+    <string name="toast_edit_status_saved_unverified">Saved, but this storage provider did not allow verifying the written file.</string>
     <string name="alert_unsaved_changes">Unsaved changes</string>
     <string name="alert_save_now">Do you want to save them now?</string>
     <string name="alert_discard_changes">Discard</string>

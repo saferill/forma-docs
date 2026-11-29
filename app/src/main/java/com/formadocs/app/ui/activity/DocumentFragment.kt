@@ -43,6 +43,10 @@ import com.formadocs.app.background.PersistedUriPermissions
 import com.formadocs.app.background.PrintingManager
 import com.formadocs.app.background.ReadingPositions
 import com.formadocs.app.background.ReviewInvitation
+import com.formadocs.app.background.SaveOperation
+import com.formadocs.app.background.SaveResult
+import com.formadocs.app.background.SaveSessionCoordinator
+import com.formadocs.app.background.SaveTargetKind
 import com.formadocs.app.background.SepiaSetting
 import com.formadocs.app.background.SheetCut
 import com.formadocs.app.nonfree.AnalyticsConstants
@@ -104,6 +108,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
     private var replayOnStart: (() -> Unit)? = null
 
     private val handler = Handler(Looper.getMainLooper())
+    private var prepareTimeoutRunnable: Runnable? = null
 
     private var freshOpenPending = false
 
@@ -140,8 +145,8 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         /** Only ever the document currently on screen. */
         var lastDocument: LoadedDocument? = null
 
-        /** What the page handed over for the save in progress: its operations, or its marks. */
-        var currentEditPayload: String? = null
+        /** Coordinates save sessions, freeze state, timeouts, and in-flight write isolation. */
+        val saveCoordinator = SaveSessionCoordinator()
 
         /** Whether the page holds edits or marks no save has written - see [hasUnsavedEdits]. */
         var editsDirty = false
@@ -338,9 +343,10 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                 @Suppress("DEPRECATION")
                 state.lastDocument = savedInstanceState.getParcelable(SAVED_KEY_LAST_DOCUMENT)
             }
-            if (state.currentEditPayload == null) {
-                state.currentEditPayload =
-                    savedInstanceState.getString(SAVED_KEY_CURRENT_EDIT_PAYLOAD)
+            savedInstanceState.getString(SAVED_KEY_CURRENT_EDIT_PAYLOAD)?.let { payload ->
+                if (payload.isNotBlank()) {
+                    state.saveCoordinator.restorePendingOperation(SaveOperation.SaveEdits(payload))
+                }
             }
 
             return pageView?.restoreState(savedInstanceState) != null
@@ -382,7 +388,9 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         outState.putParcelable(SAVED_KEY_LAST_REQUEST, state.lastRequest)
         outState.putParcelable(SAVED_KEY_LAST_FILE, state.lastFile)
         outState.putParcelable(SAVED_KEY_LAST_DOCUMENT, state.lastDocument)
-        outState.putString(SAVED_KEY_CURRENT_EDIT_PAYLOAD, state.currentEditPayload)
+        val editPayload =
+            (state.saveCoordinator.pendingOperation as? SaveOperation.SaveEdits)?.payload
+        outState.putString(SAVED_KEY_CURRENT_EDIT_PAYLOAD, editPayload)
 
         pageView?.saveState(outState)
     }
@@ -405,6 +413,9 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
     }
 
     private fun beforeLoad() {
+        clearPrepareTimeout()
+        state.saveCoordinator.onDocumentSessionChanged()
+
         // whatever comes next is rendered with the editing scope there is now
         renderWhenEditEnds = false
 
@@ -544,6 +555,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
     private val pageEditingListener =
         object : PageView.EditingListener {
             override fun onEditChanged(dirty: Boolean, canUndo: Boolean, canRedo: Boolean) {
+                state.saveCoordinator.recordEditMutation()
                 setEditState(dirty, canUndo, canRedo)
             }
 
@@ -556,6 +568,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
             }
 
             override fun onMarksChanged(count: Int) {
+                state.saveCoordinator.recordEditMutation()
                 // a mark is taken back one at a time and never put back, so there is no redo
                 setEditState(dirty = count > 0, canUndo = count > 0, canRedo = false)
             }
@@ -816,31 +829,145 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         documentLoader.reload(request, file)
     }
 
-    /**
-     * Collects whatever the save needs and runs [callback] - exactly once. A full save writes the
-     * file as it is on disk, so it has nothing to ask the page for.
-     */
-    fun prepareSave(callback: Runnable, fullSave: Boolean) {
-        val pageView = this.pageView
-        val document = state.lastDocument
+    fun isEditingFrozen(): Boolean = ::state.isInitialized && state.saveCoordinator.editingFrozen
 
-        if (fullSave || pageView == null || document == null) {
-            state.currentEditPayload = null
+    fun isSaveWriteInProgress(): Boolean =
+        ::state.isInitialized && state.saveCoordinator.isWriteInProgress
 
-            callback.run()
-
-            return
-        }
-
-        pageView.requestEditPayload(document.editing) { payload ->
-            state.currentEditPayload = payload
-
-            callback.run()
+    fun setPendingOnSaved(action: (() -> Unit)?) {
+        if (::state.isInitialized) {
+            state.saveCoordinator.setPendingOnSaved(action)
         }
     }
 
-    fun save(outFile: Uri?) {
+    private fun freezeEditingForSave() {
+        val doc = state.lastDocument ?: return
+        pageView?.setEditing(doc.editing, false)
+        if (::editingTools.isInitialized) {
+            editingTools.hide()
+        }
+        view?.let { v ->
+            val imm = context?.getSystemService(InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(v.windowToken, 0)
+        }
+    }
+
+    private fun unfreezeEditingAfterSave() {
+        val doc = state.lastDocument ?: return
+        if (state.lastRequest?.editable == true) {
+            pageView?.setEditing(doc.editing, true)
+            showEditingTools(doc, true)
+        }
+    }
+
+    private fun clearPrepareTimeout() {
+        prepareTimeoutRunnable?.let { handler.removeCallbacks(it) }
+        prepareTimeoutRunnable = null
+    }
+
+    /**
+     * Collects whatever the save needs and runs [callback] - or [onFailed] if an edit payload
+     * cannot be retrieved or times out. Freezes editing BEFORE requesting the payload from WebView
+     * so no concurrent edits can sneak in between payload capture and save.
+     */
+    fun prepareSave(
+        callback: Runnable,
+        fullSave: Boolean,
+        onFailed: (() -> Unit)? = null,
+    ) {
+        val pageView = this.pageView
+        val document = state.lastDocument
+
+        if (fullSave) {
+            if (document == null || state.saveCoordinator.beginPrepare(fullSave = true) == null) {
+                onFailed?.invoke()
+                return
+            }
+            callback.run()
+            return
+        }
+
+        if (pageView == null || document == null) {
+            showPayloadError()
+            onFailed?.invoke()
+            return
+        }
+
+        val prepareId = state.saveCoordinator.beginPrepare(fullSave = false)
+        if (prepareId == null) {
+            onFailed?.invoke()
+            return
+        }
+
+        // Hide toolbar + keyboard immediately, then wait for JS freeze acknowledgment before
+        // reading the edit payload.
+        if (::editingTools.isInitialized) {
+            editingTools.hide()
+        }
+        view?.let { v ->
+            val imm = context?.getSystemService(InputMethodManager::class.java)
+            imm?.hideSoftInputFromWindow(v.windowToken, 0)
+        }
+
+        clearPrepareTimeout()
+        val timeout = Runnable {
+            prepareTimeoutRunnable = null
+            if (state.saveCoordinator.onPrepareTimeout(prepareId)) {
+                unfreezeEditingAfterSave()
+                showPayloadError()
+                onFailed?.invoke()
+            }
+        }
+        prepareTimeoutRunnable = timeout
+        handler.postDelayed(timeout, PREPARE_TIMEOUT_MS)
+
+        pageView.freezeAndRequestEditPayload(document.editing) { _, payload ->
+            clearPrepareTimeout()
+            if (!isAdded) {
+                state.saveCoordinator.onPrepareTimeout(prepareId)
+                onFailed?.invoke()
+                return@freezeAndRequestEditPayload
+            }
+            when (state.saveCoordinator.onPayloadReceived(prepareId, payload)) {
+                SaveSessionCoordinator.PayloadResult.READY -> callback.run()
+                SaveSessionCoordinator.PayloadResult.INVALID_PAYLOAD -> {
+                    unfreezeEditingAfterSave()
+                    showPayloadError()
+                    onFailed?.invoke()
+                }
+                SaveSessionCoordinator.PayloadResult.STALE -> Unit
+            }
+        }
+    }
+
+    private fun showPayloadError() {
+        val act = activity ?: return
+        SnackbarHelper.show(
+            act,
+            R.string.toast_error_save_payload,
+            null,
+            isIndefinite = true,
+            isError = true,
+        )
+    }
+
+    fun cancelPendingSave() {
+        clearPrepareTimeout()
+        if (!::state.isInitialized) return
+        val wasFrozen = state.saveCoordinator.editingFrozen
+        state.saveCoordinator.cancelPending()
+        if (wasFrozen && !state.saveCoordinator.editingFrozen) {
+            unfreezeEditingAfterSave()
+        }
+    }
+
+    fun save(outFile: Uri?, targetKind: SaveTargetKind = SaveTargetKind.UNKNOWN) {
+        if (state.saveCoordinator.isWriteInProgress) {
+            return
+        }
+
         if (outFile == null) {
+            cancelPendingSave()
             SnackbarHelper.show(
                 requireActivity(),
                 R.string.toast_error_save_nofile,
@@ -848,14 +975,28 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                 isIndefinite = true,
                 isError = true,
             )
-
             return
         }
 
-        documentLoader.save(requireLastDocument(), outFile, state.currentEditPayload)
+        val operation = state.saveCoordinator.pendingOperation
+        val saveId = state.saveCoordinator.beginWrite()
+        if (operation == null || saveId == null) {
+            cancelPendingSave()
+            showPayloadError()
+            return
+        }
+
+        val document = requireLastDocument()
+        if (operation is SaveOperation.SaveEdits) {
+            freezeEditingForSave()
+        }
+
+        documentLoader.save(document, outFile, operation, targetKind, saveId)
     }
 
     private fun unload() {
+        clearPrepareTimeout()
+        state.saveCoordinator.onDocumentSessionChanged()
         // nothing left to save or to switch tabs on. the request and the file stay: they are what
         // the reopen offer raised over this works from
         state.lastDocument = null
@@ -1310,16 +1451,49 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         state.endLoadIdling()
     }
 
-    override fun onSaveSuccess(target: Uri) {
-        state.currentEditPayload = null
+    override fun onSaveSuccess(target: Uri, saveId: Long, verified: Boolean) {
+        val completion = state.saveCoordinator.onWriteFinished(saveId, success = true)
+        if (!isAdded || completion !is SaveSessionCoordinator.SaveCompletion.CurrentSuccess) {
+            return
+        }
+
+        val activity = requireActivity()
+
+        // If new edits/marks arrived after the snapshot was captured, DO NOT mark the document
+        // clean, DO NOT run deferred leave navigation, and DO NOT reload the page (which would
+        // discard those newer edits). CoreLoader always writes against the untouched cached base
+        // file using WebView's cumulative operations, so a subsequent save includes everything.
+        if (completion.mutatedAfterSnapshot) {
+            state.editsDirty = true
+            unfreezeEditingAfterSave()
+            SnackbarHelper.show(
+                activity,
+                R.string.toast_edit_saved_with_pending_changes,
+                null,
+                isIndefinite = true,
+                isError = false,
+            )
+            return
+        }
+
+        state.editsDirty = false
 
         SnackbarHelper.show(
-            requireActivity(),
-            R.string.toast_edit_status_saved,
+            activity,
+            if (verified) R.string.toast_edit_status_saved
+            else R.string.toast_edit_status_saved_unverified,
             null,
-            isIndefinite = false,
+            isIndefinite = !verified,
             isError = false,
         )
+
+        // Run deferred post-save navigation if any (e.g. closing or opening external intent).
+        // When exiting Edit ActionMode, onSaved is null so we reload the newly saved target below.
+        val onSaved = completion.onSaved
+        if (onSaved != null) {
+            onSaved()
+            return
+        }
 
         // the written document, in the mode the user left the old one in
         loadUri(
@@ -1330,16 +1504,65 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         )
     }
 
-    override fun onSaveError() {
-        state.currentEditPayload = null
+    override fun onSaveError(failure: SaveResult.Failure, saveId: Long) {
+        val completion = state.saveCoordinator.onWriteFinished(saveId, success = false)
+        if (!isAdded || completion !is SaveSessionCoordinator.SaveCompletion.CurrentFailure) {
+            return
+        }
 
-        SnackbarHelper.show(
-            requireActivity(),
-            R.string.toast_error_save_failed,
-            null,
-            isIndefinite = true,
-            isError = true,
-        )
+        // Keep edits intact and re-enable editing if the user was editing
+        unfreezeEditingAfterSave()
+
+        val mainActivity = activity as? MainActivity
+        val act = requireActivity()
+        when (failure) {
+            SaveResult.Failure.TruncateUnsupported -> {
+                SnackbarHelper.show(
+                    act,
+                    R.string.toast_error_save_truncate,
+                    R.string.action_save_as,
+                    {
+                        prepareSave({ mainActivity?.requestSaveAs() }, fullSave = !hasUnsavedEdits())
+                    },
+                    isIndefinite = true,
+                    isError = true,
+                )
+            }
+
+            SaveResult.Failure.BackupFailed -> {
+                SnackbarHelper.show(
+                    act,
+                    R.string.toast_error_save_backup,
+                    R.string.action_save_as,
+                    {
+                        prepareSave({ mainActivity?.requestSaveAs() }, fullSave = !hasUnsavedEdits())
+                    },
+                    isIndefinite = true,
+                    isError = true,
+                )
+            }
+
+            is SaveResult.Failure.RollbackFailed -> {
+                MaterialAlertDialogBuilder(act)
+                    .setTitle(R.string.dialog_recovery_title)
+                    .setMessage(R.string.dialog_recovery_message)
+                    .setPositiveButton(R.string.action_export_recovery) { _, _ ->
+                        mainActivity?.exportRecoveryFile(failure.recoveryFile)
+                    }
+                    .setNegativeButton(R.string.not_now, null)
+                    .show()
+            }
+
+            is SaveResult.Failure.WriteFailed -> {
+                SnackbarHelper.show(
+                    act,
+                    R.string.toast_error_save_failed,
+                    null,
+                    isIndefinite = true,
+                    isError = true,
+                )
+            }
+        }
     }
 
     /**
@@ -1782,5 +2005,8 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
 
         /** What the analytics screen name is when nothing could name the bytes. */
         const val UNKNOWN_FILE_TYPE = "N/A"
+
+        /** Timeout waiting for WebView to answer requestEditPayload before unfreezing editing. */
+        const val PREPARE_TIMEOUT_MS = 10_000L
     }
 }

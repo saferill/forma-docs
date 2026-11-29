@@ -13,6 +13,20 @@
     <string name="toast_hint_unsupported_file">Tampilan file kurang sesuai? Buka di aplikasi lain.</string>
     <string name="toast_error_save_nofile">Belum ada lokasi penyimpanan yang dipilih.</string>
     <string name="toast_error_save_failed">Gagal menyimpan file. Silakan coba lagi atau simpan ke lokasi lain.</string>
+    <string name="toast_error_save_payload">Gagal membaca perubahan dari halaman. Perubahan Anda masih terbuka — silakan coba simpan lagi.</string>
+    <string name="toast_error_save_truncate">Penyedia penyimpanan ini tidak mendukung penimpaan file secara aman. Pilih lokasi lain dengan Simpan Sebagai.</string>
+    <string name="toast_error_save_backup">Gagal membuat cadangan file lama sebelum menimpa. Pilih lokasi lain dengan Simpan Sebagai.</string>
+    <string name="action_save_as">Simpan Sebagai</string>
+    <string name="dialog_recovery_title">Gagal menyimpan — salinan pemulihan disimpan</string>
+    <string name="dialog_recovery_message">Penyimpanan gagal dan pemulihan file asli juga gagal. Salinan cadangan file sebelumnya telah disimpan di penyimpanan privat aplikasi. Ekspor sekarang ke lokasi yang aman.</string>
+    <string name="action_export_recovery">Ekspor salinan pemulihan</string>
+    <string name="toast_recovery_exported">Salinan pemulihan berhasil diekspor dan diverifikasi.</string>
+    <string name="toast_recovery_exported_unverified">Salinan pemulihan ditulis, tetapi penyedia tidak mengizinkan verifikasi baca ulang. Salinan tetap disimpan di aplikasi.</string>
+    <string name="toast_recovery_export_failed">Gagal mengekspor salinan pemulihan. Salinan tetap disimpan di aplikasi.</string>
+    <string name="action_delete_recovery">Hapus cadangan</string>
+    <string name="toast_recovery_deleted">Salinan pemulihan dihapus.</string>
+    <string name="toast_error_no_save_picker">Tidak ada aplikasi pemilih file untuk menentukan lokasi simpan. Perubahan Anda masih terbuka.</string>
+    <string name="toast_save_in_progress">Penyimpanan sedang berlangsung. Mohon tunggu hingga selesai.</string>
     <string name="toast_error_out_of_memory">Memori perangkat penuh! Terlalu banyak gambar atau ukuran file terlalu besar.</string>
     <string name="toast_error_password_protected">Dokumen ini dilindungi kata sandi</string>
     <string name="toast_error_cannot_decrypt">Dokumen ini terenkripsi dengan metode yang belum didukung. Coba buka di aplikasi lain.</string>
@@ -180,6 +194,8 @@
 
     <string name="ok">OK</string>
     <string name="cancel">Batal</string>
+    <string name="toast_edit_saved_with_pending_changes">Perubahan sebelumnya sudah tersimpan, tetapi ada edit lebih baru yang belum tersimpan. Simpan lagi agar tidak hilang.</string>
+    <string name="toast_edit_status_saved_unverified">Tersimpan, tetapi penyedia penyimpanan ini tidak mengizinkan verifikasi isi file.</string>
     <string name="alert_unsaved_changes">Perubahan belum disimpan</string>
     <string name="alert_save_now">Apakah Anda ingin menyimpannya sekarang?</string>
     <string name="alert_discard_changes">Buang</string>

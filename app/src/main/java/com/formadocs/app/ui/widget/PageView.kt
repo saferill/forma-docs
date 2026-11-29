@@ -648,6 +648,38 @@ constructor(context: Context, attributeSet: AttributeSet?) :
         evaluateJavascript("window.odr && odr.resetSearch && odr.resetSearch()", null)
     }
 
+    /**
+     * Freezes editing (blurs active input and disables the editor/annotation tool) and waits for
+     * JavaScript to acknowledge that the freeze ran BEFORE reading the edit payload.
+     *
+     * Note: WebView/IME composition commits cross IPC asynchronously, so callers must still track
+     * post-snapshot edit mutations rather than assuming freeze is 100% synchronous with Android IME.
+     */
+    fun freezeAndRequestEditPayload(kind: EditingKind, callback: (frozen: Boolean, payload: String?) -> Unit) {
+        editingKind = kind
+        isEditing = false
+
+        val freezeExpression =
+            if (kind == EditingKind.ANNOTATION) {
+                "(function(){" +
+                    "if(document.activeElement&&document.activeElement.blur){document.activeElement.blur();}" +
+                    "if(document.readyState==='complete'&&window.odr&&odr.annotation){odr.annotation.setTool(null);return true;}" +
+                    "return false;" +
+                    "})()"
+            } else {
+                "(function(){" +
+                    "if(document.activeElement&&document.activeElement.blur){document.activeElement.blur();}" +
+                    "if(document.readyState==='complete'&&window.odr&&odr.editing){odr.editing.disable();return true;}" +
+                    "return false;" +
+                    "})()"
+            }
+
+        evaluateJavascript(freezeExpression) { freezeResult ->
+            val frozen = freezeResult == "true"
+            requestEditPayload(kind) { payload -> callback(frozen, payload) }
+        }
+    }
+
     /** What a save hands the core: the page's operations, or a pdf's marks. Null if none. */
     fun requestEditPayload(kind: EditingKind, callback: (String?) -> Unit) {
         val expression =

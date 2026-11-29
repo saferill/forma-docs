@@ -41,6 +41,8 @@
 
     <application
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:allowNativeHeapPointerTagging="false"
         android:hardwareAccelerated="true"
         android:icon="@mipmap/ic_launcher"
