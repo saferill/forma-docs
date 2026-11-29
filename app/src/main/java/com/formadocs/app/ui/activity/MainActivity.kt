@@ -689,6 +689,14 @@ class MainActivity : AppCompatActivity() {
                 documentFragment?.toggleDarkening()
             }
 
+            DocumentActions.ACTION_SEPIA -> {
+                documentFragment?.toggleSepia()
+            }
+
+            DocumentActions.ACTION_WORD_COUNT -> {
+                documentFragment?.showWordCount()
+            }
+
             DocumentActions.ACTION_PAGE_MARGINS -> {
                 val margins = !PaginationSetting.isEnabled(this)
 
@@ -701,7 +709,8 @@ class MainActivity : AppCompatActivity() {
                 documentFragment?.renderAgain()
             }
 
-            DocumentActions.ACTION_PRINT -> {
+            DocumentActions.ACTION_PRINT,
+            DocumentActions.ACTION_EXPORT_PDF -> {
                 analyticsManager.report("menu_print")
 
                 val original = documentFragment?.printableOriginal()

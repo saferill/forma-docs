@@ -213,6 +213,9 @@ class DocumentActions(context: Context, attributeSet: AttributeSet?) :
         const val ACTION_PAGE_MARGINS: Int = 10
         const val ACTION_DOCUMENT_DARKENING: Int = 11
         const val ACTION_SUPPORT: Int = 12
+        const val ACTION_WORD_COUNT: Int = 13
+        const val ACTION_SEPIA: Int = 14
+        const val ACTION_EXPORT_PDF: Int = 15
 
         private const val ANIMATION_MILLIS = 150L
 

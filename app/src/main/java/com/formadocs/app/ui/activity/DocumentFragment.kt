@@ -41,7 +41,9 @@ import com.formadocs.app.background.PageSize
 import com.formadocs.app.background.PaginationSetting
 import com.formadocs.app.background.PersistedUriPermissions
 import com.formadocs.app.background.PrintingManager
+import com.formadocs.app.background.ReadingPositions
 import com.formadocs.app.background.ReviewInvitation
+import com.formadocs.app.background.SepiaSetting
 import com.formadocs.app.background.SheetCut
 import com.formadocs.app.nonfree.AnalyticsConstants
 import com.formadocs.app.nonfree.AnalyticsManager
@@ -202,14 +204,17 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         }
     }
 
-    private fun showNativePdf(path: String) {
+    private fun showNativePdf(path: String, uri: Uri) {
         pageView?.let {
             pageContainer.removeView(it)
             it.destroy()
             pageView = null
         }
         clearNativePdf()
-        val pdfView = FastPdfView(requireContext())
+        val ctx = requireContext()
+        val startPage = ReadingPositions.getPdfPage(ctx, uri)
+        val pdfView = FastPdfView(ctx)
+        pdfView.onPageChanged = { page -> ReadingPositions.savePdfPage(ctx.applicationContext, uri, page) }
         pageContainer.addView(
             pdfView,
             ViewGroup.LayoutParams(
@@ -218,7 +223,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
             ),
         )
         fastPdfView = pdfView
-        pdfView.open(path)
+        pdfView.open(path, startPage)
     }
 
     private fun initializePageView() {
@@ -719,6 +724,68 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         prepareActions(document)
     }
 
+    fun toggleSepia() {
+        val document = state.lastDocument ?: return
+        val enabled = !SepiaSetting.isEnabled(requireContext())
+        SepiaSetting.setEnabled(requireContext(), enabled)
+        applySepia()
+        prepareActions(document)
+    }
+
+    private fun applySepia() {
+        val webView = pageView ?: return
+        val enabled =
+            SepiaSetting.isEnabled(requireContext()) && !NightModeSetting.isNight(requireContext())
+        val js =
+            if (enabled) {
+                "(function(){var s=document.getElementById('forma-sepia-style');if(!s){s=document.createElement('style');s.id='forma-sepia-style';document.head.appendChild(s);}s.textContent='html{filter:sepia(0.32) brightness(0.97) contrast(0.96);background:#F5ECD7 !important;}';})();"
+            } else {
+                "(function(){var s=document.getElementById('forma-sepia-style');if(s){s.remove();}})();"
+            }
+        webView.evaluateJavascript(js, null)
+    }
+
+    fun showWordCount() {
+        val webView = pageView ?: return
+        webView.evaluateJavascript(
+            "(function(){return (document.body && document.body.innerText) || '';})()"
+        ) { raw ->
+            if (!isAdded) return@evaluateJavascript
+            val text =
+                try {
+                    if (raw == null || raw == "null") ""
+                    else JSONObject("{\"t\":$raw}").optString("t", "")
+                } catch (_: Exception) {
+                    ""
+                }
+            val words = Regex("\\S+").findAll(text).count()
+            val chars = text.length
+            val minutes = kotlin.math.ceil(words / 200.0).toInt()
+            val timeLabel =
+                if (words < 200) getString(R.string.word_count_less_than_min)
+                else getString(R.string.word_count_minutes, minutes)
+            val nf = NumberFormat.getIntegerInstance()
+            val message =
+                getString(R.string.word_count_body, nf.format(words), nf.format(chars), timeLabel)
+            MaterialAlertDialogBuilder(requireContext())
+                .setTitle(R.string.word_count_title)
+                .setMessage(message)
+                .setPositiveButton(R.string.ok, null)
+                .show()
+        }
+    }
+
+    private fun persistReadingPosition() {
+        val uri = state.lastDocument?.request?.uri ?: return
+        val ctx = context?.applicationContext ?: return
+        val pdf = fastPdfView
+        if (pdf != null) {
+            ReadingPositions.savePdfPage(ctx, uri, pdf.currentPageIndex())
+        } else {
+            pageView?.let { ReadingPositions.saveScrollFraction(ctx, uri, it.verticalScrollFraction) }
+        }
+    }
+
     /**
      * The document again, for what is decided while translating: the margins [PaginationSetting]
      * now says, or the editing scope that the pass brings.
@@ -890,13 +957,43 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                     R.drawable.ic_favorite,
                 )
 
+        val sepia =
+            if (document.nativePdfPath != null || NightModeSetting.isNight(requireContext())) null
+            else
+                DocumentActions.Action(
+                    DocumentActions.ACTION_SEPIA,
+                    if (SepiaSetting.isEnabled(requireContext())) R.string.menu_sepia_off
+                    else R.string.menu_sepia_on,
+                    R.drawable.ic_menu_book,
+                )
+
+        val wordCount =
+            if (!document.readsAsDocument || document.nativePdfPath != null) null
+            else
+                DocumentActions.Action(
+                    DocumentActions.ACTION_WORD_COUNT,
+                    R.string.menu_word_count,
+                    R.drawable.ic_description,
+                )
+
+        val exportPdf =
+            if (document.nativePdfPath != null) null
+            else
+                DocumentActions.Action(
+                    DocumentActions.ACTION_EXPORT_PDF,
+                    R.string.menu_export_pdf,
+                    R.drawable.ic_document_pdf,
+                )
+
         // the order they unfold in, most wanted first - and what a reader reaches for mid-document
         // is how it is displayed, not what else can be done to it
         val unfolding =
             listOfNotNull(
                 night,
                 darkening,
+                sepia,
                 margins,
+                wordCount,
                 DocumentActions.Action(
                     DocumentActions.ACTION_FULLSCREEN,
                     R.string.menu_fullscreen,
@@ -912,6 +1009,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                     R.string.menu_share,
                     R.drawable.ic_share,
                 ),
+                exportPdf,
                 DocumentActions.Action(
                     DocumentActions.ACTION_PRINT,
                     R.string.menu_cloud_print,
@@ -1025,19 +1123,21 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         val restored = positionToRestore
         positionToRestore = null
 
-        // always, and not only when there is something to put back: a reload that failed on the
-        // way here would otherwise leave its fraction waiting for the next document opened
-        pageView?.restoreScrollFraction(restored?.scrollFraction ?: 0f)
+        val savedFraction =
+            restored?.scrollFraction
+                ?: ReadingPositions.getScrollFraction(requireContext(), document.request.uri)
+
+        pageView?.restoreScrollFraction(savedFraction)
 
         val nativePdfPath = document.nativePdfPath
         if (nativePdfPath != null) {
-            showNativePdf(nativePdfPath)
+            showNativePdf(nativePdfPath, document.request.uri)
         } else {
             if (pageView == null) {
                 initializePageView()
                 applyDarkening(file)
                 pageView?.setEditing(document.editing, document.request.editable)
-                pageView?.restoreScrollFraction(restored?.scrollFraction ?: 0f)
+                pageView?.restoreScrollFraction(savedFraction)
             }
             val titles = document.partTitles
             val pages = titles.size
@@ -1051,6 +1151,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                 // with tabs it is the tab listener that says this
                 reportSheetCut(document, 0)
             }
+            handler.postDelayed({ if (isAdded) applySepia() }, 350)
         }
 
         prepareActions(document)
@@ -1644,7 +1745,13 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
     val lastFilename: String?
         get() = state.lastFile?.filename
 
+    override fun onPause() {
+        persistReadingPosition()
+        super.onPause()
+    }
+
     override fun onDestroyView() {
+        persistReadingPosition()
         super.onDestroyView()
 
         // the row outlives this view, and closing a document ends no edit mode here
