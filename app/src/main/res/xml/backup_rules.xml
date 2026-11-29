@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Android 6–11 (API 23–30) Auto Backup rules: keep private document recovery copies on-device only. -->
+<!-- Android 6–11 (API 23–30) Auto Backup rules: keep private recovery copies & drafts on-device only. -->
 <full-backup-content>
     <exclude domain="file" path="recovery" />
+    <exclude domain="file" path="drafts" />
 </full-backup-content>

@@ -32,6 +32,7 @@ import com.formadocs.app.background.CoreLoader
 import com.formadocs.app.background.DocumentDarkening
 import com.formadocs.app.background.DocumentLoader
 import com.formadocs.app.background.DocumentRequest
+import com.formadocs.app.background.DraftStore
 import com.formadocs.app.background.EditingKind
 import com.formadocs.app.background.FileCache
 import com.formadocs.app.background.IdentifiedFile
@@ -147,6 +148,9 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
 
         /** Coordinates save sessions, freeze state, timeouts, and in-flight write isolation. */
         val saveCoordinator = SaveSessionCoordinator()
+
+        /** Private draft file ID for a prepared edit payload across recreation (never stored raw in Bundle). */
+        var pendingDraftId: String? = null
 
         /** Whether the page holds edits or marks no save has written - see [hasUnsavedEdits]. */
         var editsDirty = false
@@ -302,36 +306,50 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
 
         crashManager.log("onViewCreated has savedInstanceState")
 
+        restoreState(savedInstanceState)
+
+        val lastDocument = state.lastDocument
+        val nativePdfPath = lastDocument?.nativePdfPath
+        if (lastDocument != null && nativePdfPath != null) {
+            crashManager.log("restoring native pdf")
+            state.lastRequest?.editable = false
+            if (File(nativePdfPath).isFile) {
+                showNativePdf(nativePdfPath, lastDocument.request.uri)
+                prepareActions(lastDocument)
+            } else {
+                // Cached PDF was evicted after process death: re-load cleanly from URI
+                load(lastDocument.request)
+            }
+            return
+        }
+
         initializePageView()
 
-        val pageRestored = restore(savedInstanceState)
+        val pageRestored = restorePageViewState(savedInstanceState)
 
-        state.lastDocument?.let { lastDocument ->
+        lastDocument?.let { doc ->
             crashManager.log("restoring lastDocument")
 
             // the page view is a new one, and knows nothing of what the old one was told
-            applyDarkening(lastDocument.file)
+            applyDarkening(doc.file)
 
             // an action mode does not outlive its activity, so neither does the edit mode
             state.lastRequest?.editable = false
-            pageView?.setEditing(lastDocument.editing, false)
+            pageView?.setEditing(doc.editing, false)
 
-            restoreTabs(lastDocument)
-            prepareActions(lastDocument)
+            restoreTabs(doc)
+            prepareActions(doc)
 
             // a webview saves nothing until it has committed a page, and the night mode switch
             // recreating this activity can come sooner than that. the tabs load a part themselves
-            if (!pageRestored && lastDocument.partUris.size == 1) {
-                loadData(lastDocument.partUris[0].toString())
+            if (!pageRestored && doc.partUris.size == 1) {
+                loadData(doc.partUris[0].toString())
             }
         }
     }
 
-    /**
-     * Restores saved state and reports whether WebView history was restored. Invalid bundles from
-     * older app versions are ignored.
-     */
-    private fun restore(savedInstanceState: Bundle): Boolean {
+    /** Restores ViewModel/draft state from [savedInstanceState]. Invalid bundles are ignored. */
+    private fun restoreState(savedInstanceState: Bundle) {
         try {
             if (state.lastRequest == null) {
                 @Suppress("DEPRECATION") // the typed getParcelable overload needs API 33
@@ -343,19 +361,29 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                 @Suppress("DEPRECATION")
                 state.lastDocument = savedInstanceState.getParcelable(SAVED_KEY_LAST_DOCUMENT)
             }
-            savedInstanceState.getString(SAVED_KEY_CURRENT_EDIT_PAYLOAD)?.let { payload ->
-                if (payload.isNotBlank()) {
-                    state.saveCoordinator.restorePendingOperation(SaveOperation.SaveEdits(payload))
+            savedInstanceState.getString(SAVED_KEY_PENDING_DRAFT_ID)?.let { draftId ->
+                val draftsDir = File(requireContext().filesDir, DraftStore.DRAFTS_DIR_NAME)
+                val draft = DraftStore.readDraft(draftsDir, draftId)
+                if (draft != null) {
+                    state.pendingDraftId = draft.id
+                    state.saveCoordinator.restorePendingOperation(
+                        SaveOperation.SaveEdits(draft.payload)
+                    )
                 }
             }
-
-            return pageView?.restoreState(savedInstanceState) != null
         } catch (e: Throwable) {
             crashManager.log(e)
-
-            return false
         }
     }
+
+    /** Restores WebView history if present. */
+    private fun restorePageViewState(savedInstanceState: Bundle): Boolean =
+        try {
+            pageView?.restoreState(savedInstanceState) != null
+        } catch (e: Throwable) {
+            crashManager.log(e)
+            false
+        }
 
     /** Rebuilds the tab strip: the tabs live in the view, which the view model does not hold. */
     private fun restoreTabs(document: LoadedDocument) {
@@ -390,7 +418,23 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         outState.putParcelable(SAVED_KEY_LAST_DOCUMENT, state.lastDocument)
         val editPayload =
             (state.saveCoordinator.pendingOperation as? SaveOperation.SaveEdits)?.payload
-        outState.putString(SAVED_KEY_CURRENT_EDIT_PAYLOAD, editPayload)
+        if (!editPayload.isNullOrBlank()) {
+            val isEncrypted = state.lastRequest?.password != null
+            val draftsDir = File(requireContext().filesDir, DraftStore.DRAFTS_DIR_NAME)
+            val draftId =
+                DraftStore.saveDraft(
+                    draftsDir = draftsDir,
+                    payload = editPayload,
+                    displayNameHint = state.lastFile?.filename,
+                    isEncrypted = isEncrypted,
+                    existingDraftId = state.pendingDraftId,
+                    onLog = { e -> crashManager.log(e) },
+                )
+            state.pendingDraftId = draftId
+            if (draftId != null) {
+                outState.putString(SAVED_KEY_PENDING_DRAFT_ID, draftId)
+            }
+        }
 
         pageView?.saveState(outState)
     }
@@ -412,8 +456,19 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         documentLoader.load(request)
     }
 
+    private fun clearPendingDraft() {
+        val draftId = if (::state.isInitialized) state.pendingDraftId else null
+        if (draftId != null) {
+            state.pendingDraftId = null
+            context?.filesDir?.let { filesDir ->
+                DraftStore.deleteDraft(File(filesDir, DraftStore.DRAFTS_DIR_NAME), draftId)
+            }
+        }
+    }
+
     private fun beforeLoad() {
         clearPrepareTimeout()
+        clearPendingDraft()
         state.saveCoordinator.onDocumentSessionChanged()
 
         // whatever comes next is rendered with the editing scope there is now
@@ -953,6 +1008,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
 
     fun cancelPendingSave() {
         clearPrepareTimeout()
+        clearPendingDraft()
         if (!::state.isInitialized) return
         val wasFrozen = state.saveCoordinator.editingFrozen
         state.saveCoordinator.cancelPending()
@@ -996,6 +1052,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
 
     private fun unload() {
         clearPrepareTimeout()
+        clearPendingDraft()
         state.saveCoordinator.onDocumentSessionChanged()
         // nothing left to save or to switch tabs on. the request and the file stay: they are what
         // the reopen offer raised over this works from
@@ -1052,10 +1109,11 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                 R.drawable.ic_lightbulb,
             )
 
-        // only while the app is dark: below that the webview darkens nothing whatever it is
-        // allowed, so the row would be a switch with nothing on the other end
+        val webViewSupported = supportsWebViewActions(document.nativePdfPath)
+
+        // only while the app is dark and rendered in WebView: FastPdfView has no WebView darkening
         val darkening =
-            if (!NightModeSetting.isNight(requireContext())) null
+            if (!webViewSupported || !NightModeSetting.isNight(requireContext())) null
             else {
                 val kind = DocumentDarkening.kindOf(document.file.mimeType)
                 val darkened = DocumentDarkening.isAllowed(requireContext(), document.file.mimeType)
@@ -1126,6 +1184,24 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                     R.drawable.ic_document_pdf,
                 )
 
+        val tts =
+            if (!webViewSupported) null
+            else
+                DocumentActions.Action(
+                    DocumentActions.ACTION_TTS,
+                    R.string.menu_tts,
+                    R.drawable.ic_volume_up,
+                )
+
+        val search =
+            if (!webViewSupported) null
+            else
+                DocumentActions.Action(
+                    DocumentActions.ACTION_SEARCH,
+                    R.string.menu_search,
+                    R.drawable.ic_search,
+                )
+
         // the order they unfold in, most wanted first - and what a reader reaches for mid-document
         // is how it is displayed, not what else can be done to it
         val unfolding =
@@ -1140,11 +1216,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                     R.string.menu_fullscreen,
                     R.drawable.ic_fullscreen,
                 ),
-                DocumentActions.Action(
-                    DocumentActions.ACTION_TTS,
-                    R.string.menu_tts,
-                    R.drawable.ic_volume_up,
-                ),
+                tts,
                 DocumentActions.Action(
                     DocumentActions.ACTION_SHARE,
                     R.string.menu_share,
@@ -1169,16 +1241,12 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
                 support,
             )
 
-        // Edit above Search, not below it: Search is offered for every document and Edit is not,
+        // Edit above Search, not below it: Search is offered for every WebView document and Edit is not,
         // so this is the order that keeps the button nearest the thumb the same one throughout
         actions.setActions(
             listOfNotNull(
                 edit,
-                DocumentActions.Action(
-                    DocumentActions.ACTION_SEARCH,
-                    R.string.menu_search,
-                    R.drawable.ic_search,
-                ),
+                search,
             ),
             unfolding,
         )
@@ -1477,6 +1545,7 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         }
 
         state.editsDirty = false
+        clearPendingDraft()
 
         SnackbarHelper.show(
             activity,
@@ -1997,11 +2066,14 @@ class DocumentFragment : Fragment(), DocumentLoader.Listener {
         pageView?.destroy()
     }
 
-    private companion object {
+    internal companion object {
+        /** WebView-only actions (Search, TTS, Darkening) are disabled for native FastPdfView. */
+        internal fun supportsWebViewActions(nativePdfPath: String?): Boolean = nativePdfPath == null
+
         const val SAVED_KEY_LAST_REQUEST = "LAST_REQUEST"
         const val SAVED_KEY_LAST_FILE = "LAST_FILE"
         const val SAVED_KEY_LAST_DOCUMENT = "LAST_DOCUMENT"
-        const val SAVED_KEY_CURRENT_EDIT_PAYLOAD = "CURRENT_HTML_DIFF"
+        const val SAVED_KEY_PENDING_DRAFT_ID = "PENDING_DRAFT_ID"
 
         /** What the analytics screen name is when nothing could name the bytes. */
         const val UNKNOWN_FILE_TYPE = "N/A"
